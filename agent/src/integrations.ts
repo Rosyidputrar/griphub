@@ -1100,13 +1100,30 @@ export class Integrations {
 	}
 
 	saveSshHost(host: Partial<SshHost>) {
-		if (!host.host || !host.user) throw new Error("Host and user are required");
+		const hostname = (host.host ?? "").trim();
+		const user = (host.user ?? "").trim();
+		if (!hostname || !user) throw new Error("Host and user are required");
+		// These become lines in ~/.ssh/config: a newline or space would smuggle in directives of its own (a
+		// ProxyCommand, say), so a plain hostname/IP and a plain user name are all that is accepted.
+		if (/[\r\n\t\f\v ]/.test(hostname) || !/^[A-Za-z0-9][A-Za-z0-9.:_-]*$/.test(hostname)) {
+			throw new Error(
+				"The host must be a hostname or IP address: letters, digits, dots, colons, underscores and dashes, with no spaces or line breaks",
+			);
+		}
+		if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) {
+			throw new Error("The user must start with a lowercase letter or underscore and hold only a-z, 0-9, _ and -, up to 32 characters");
+		}
+		const rawPort = host.port as unknown;
+		const port = rawPort === undefined || rawPort === null ? 22 : Number(rawPort);
+		if (!Number.isInteger(port) || port < 1 || port > 65535) {
+			throw new Error("The port must be a whole number from 1 to 65535");
+		}
 		const entry: SshHost = {
 			id: host.id ?? randomUUID(),
-			name: sanitizeAlias(host.name || host.host),
-			host: host.host.trim(),
-			port: Number(host.port) || 22,
-			user: host.user.trim(),
+			name: sanitizeAlias(host.name || hostname),
+			host: hostname,
+			port,
+			user,
 			path: host.path?.trim() || undefined,
 		};
 		const i = this.store.sshHosts.findIndex((h) => h.id === entry.id);

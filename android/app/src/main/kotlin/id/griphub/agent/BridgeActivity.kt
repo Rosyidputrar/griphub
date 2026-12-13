@@ -102,6 +102,9 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Touches that pass through another window drawn over this one (tapjacking) are ignored: nothing here is
+        // meant to be pressed through an overlay, and older Android versions do not block them by themselves.
+        window.decorView.filterTouchesWhenObscured = true
         // App lock is on for the engine, so for this window too (Flutter sent it once, to another window perhaps).
         if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (savedInstanceState == null) {

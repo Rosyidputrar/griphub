@@ -470,6 +470,7 @@ Future<bool> confirmStopToSwitch(BuildContext context) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
       title: Text(tr('Stop the agent and switch?')),
       content: Text(
         tr('The agent is still working in this chat. Switching stops it; what it has done so far stays in the chat.'),
@@ -565,6 +566,7 @@ Future<bool> confirmBypass(BuildContext context) async =>
     await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text(tr('Bypass all permissions?')),
         content: Text(
           tr(
@@ -1297,6 +1299,7 @@ class _CheckCommandDialogState extends State<_CheckCommandDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: Text(tr('Check command')),
     content: Column(
       mainAxisSize: MainAxisSize.min,

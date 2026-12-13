@@ -138,6 +138,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Future<void> _reload() async {
+    if (!mounted) return;
     _controller.removeListener(_onChanged);
     setState(() {
       _loading = true;
@@ -159,6 +160,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   Future<void> _load() async {
     try {
       final bytes = await _fs.read(widget.path);
+      if (!mounted) return;
       _size = bytes.length;
       _diskBytes = bytes;
       final head = bytes.length > 8192 ? bytes.sublist(0, 8192) : bytes;
@@ -181,6 +183,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       setState(() => _loading = false);
       _jumpToLine();
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = friendlyError(e);
         _loading = false;

@@ -544,6 +544,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _attach() async {
     final picked = await pickAttachments(context, client: agent.client, onScan: _scan);
+    if (!mounted) return;
     if (picked.isNotEmpty) {
       setState(() => attachments.addAll(picked));
       _saveFiles();
@@ -595,6 +596,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _voice() async {
     try {
       final heard = await agent.client.listen();
+      if (!mounted) return;
       if (heard == null || heard.trim().isEmpty) return;
       final current = input.text.trim();
       input.text = current.isEmpty ? heard : '$current $heard';
