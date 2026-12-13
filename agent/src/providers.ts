@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { readSecureJson, writeSecureJson } from "./secure.js";
 import { atomicWrite } from "./state.js";
+import { assertPublicUrl, readBytesCapped, readCapped } from "./web.js";
 
 export const APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
 export type ProviderApi = (typeof APIS)[number];
@@ -397,7 +398,7 @@ export async function fetchModels(api: ProviderApi, baseUrl: string, apiKey: str
 	}
 
 	const res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
-	const body = await res.text();
+	const body = await readCapped(res, 8 * 1024 * 1024);
 	if (!res.ok) throw new Error(`${res.status} ${res.statusText}: ${body.slice(0, 300)}`);
 	let json: any;
 	try {
@@ -455,7 +456,7 @@ export async function listImageModels(baseUrl: string, apiKey: string): Promise<
 		signal: AbortSignal.timeout(20_000),
 	});
 	if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-	const json: any = await res.json();
+	const json: any = JSON.parse(await readCapped(res, 4 * 1024 * 1024));
 	const items: any[] = Array.isArray(json) ? json : (json.data ?? json.models ?? []);
 	return items
 		.filter((m) => m && typeof m === "object" && String(m.kind ?? "").toLowerCase() === "image" && m.id)
@@ -464,6 +465,19 @@ export async function listImageModels(baseUrl: string, apiKey: string): Promise<
 
 /** How long one picture may take before it is given up on (they take 20–120 s). */
 export const IMAGE_TIMEOUT_MS = 180_000;
+
+/** The largest picture the host downloads from a link in the router's answer (NET-10). */
+const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+
+/** The picture type from its first bytes, or null when it is not a PNG/JPEG/GIF/WebP. */
+function imageMime(b: Uint8Array): string | null {
+	const at = (i: number, ...v: number[]) => v.every((x, k) => b[i + k] === x);
+	if (b.length >= 8 && at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+	if (b.length >= 3 && at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+	if (b.length >= 6 && at(0, 0x47, 0x49, 0x46, 0x38) && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) return "image/gif";
+	if (b.length >= 12 && at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+	return null;
+}
 
 /** Raised when a picture request failed; [status] is the HTTP status (0 when no answer came: timeout, network). */
 export class ImageError extends Error {
@@ -497,7 +511,7 @@ export async function generateImage(baseUrl: string, apiKey: string, model: stri
 			body: JSON.stringify({ model, prompt, size }),
 			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 		});
-		body = await res.text();
+		body = await readCapped(res, 24 * 1024 * 1024);
 	} catch (e) {
 		if (signal?.aborted) throw new ImageError("Stopped", 0, true);
 		if (timeout.aborted) throw new ImageError(`No answer after ${IMAGE_TIMEOUT_MS / 60_000} minutes`, 0, true);
@@ -521,12 +535,20 @@ export async function generateImage(baseUrl: string, apiKey: string, model: stri
 	}
 	const item = json?.data?.[0];
 	if (typeof item?.b64_json === "string" && item.b64_json) return item.b64_json;
-	// Some upstreams answer with a link instead of the data; it is fetched once, from the same answer.
+	// Some upstreams answer with a link instead of the data; it is fetched once, from the same answer. The link is
+	// checked like a web page (no private/loopback address), capped, and must carry a real picture's first bytes.
 	if (typeof item?.url === "string" && /^https:\/\//.test(item.url)) {
 		try {
-			const pic = await fetch(item.url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) });
+			const url = new URL(item.url);
+			await assertPublicUrl(url);
+			const pic = await fetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) });
 			if (!pic.ok) throw new Error(`${pic.status}`);
-			return Buffer.from(await pic.arrayBuffer()).toString("base64");
+			const declared = Number(pic.headers.get("content-length") ?? 0);
+			if (declared > IMAGE_MAX_BYTES) throw new Error(`the picture is larger than ${IMAGE_MAX_BYTES / (1024 * 1024)} MB`);
+			const bytes = await readBytesCapped(pic, IMAGE_MAX_BYTES);
+			if (!bytes.length || bytes.length >= IMAGE_MAX_BYTES) throw new Error(`the picture is larger than ${IMAGE_MAX_BYTES / (1024 * 1024)} MB`);
+			if (!imageMime(bytes)) throw new Error("the link did not return a PNG, JPEG, GIF or WebP picture");
+			return Buffer.from(bytes).toString("base64");
 		} catch (e) {
 			throw new ImageError(`The picture was made but could not be downloaded: ${(e as Error).message}`, res.status, true);
 		}

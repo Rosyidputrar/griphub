@@ -13,6 +13,7 @@ import { blake3 } from "@noble/hashes/blake3.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import mime from "mime-types";
 import { parse as parseToml } from "smol-toml";
+import { readCapped } from "./web.js";
 
 export interface CloudflareAccount {
 	id: string;
@@ -58,7 +59,16 @@ export class Cloudflare {
 				...init.headers,
 			},
 		});
-		const body = (await res.json().catch(() => null)) as any;
+		// Capped: Cloudflare answers are JSON; a runaway or hostile one must not exhaust the host (NET-11).
+		const text = await readCapped(res, 10 * 1024 * 1024);
+		let body: any = null;
+		if (text.trim()) {
+			try {
+				body = JSON.parse(text);
+			} catch {
+				body = null;
+			}
+		}
 		if (!res.ok || body?.success === false) {
 			const error = body?.errors?.[0];
 			const code = error?.code as number | undefined;

@@ -44,10 +44,12 @@ class RemoteMode extends ChangeNotifier {
   }
 
   /// Where a dev server on the server's [port] can be opened on this phone, or null if there is no server agent in use.
+  /// The URL carries a random token: the forward is a plain loopback port, and the token proxy is what keeps another
+  /// app on the phone from using it (NET-07).
   Future<String?> devServerUrl(int port) async {
     final f = forwards;
     if (f == null) return null;
-    return 'http://127.0.0.1:${await f.open(port)}/';
+    return f.devUrl(port);
   }
 
   /// A URL the phone can open for the web page [path] on the server (and the files next to it): the host serves the

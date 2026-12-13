@@ -71,7 +71,7 @@ async function s1Request(path: string, key: string, body: unknown, signal?: Abor
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
 	if (!res.ok) {
-		const raw = await res.text().catch(() => "");
+		const raw = await readCapped(res, 256 * 1024).catch(() => "");
 		let message = "";
 		try {
 			const json = JSON.parse(raw);
@@ -92,7 +92,7 @@ export const S1_SOURCES = [
 
 async function s1Search(q: string, n: number, key: string, source: string | undefined, signal?: AbortSignal) {
 	const res = await s1Request("/search", key, { query: q, max_results: n, ...(source ? { search_service: source } : {}) }, signal);
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	return (body.results ?? []).map((r: any) => ({
 		title: r.title ?? "",
 		url: r.link ?? "",
@@ -106,7 +106,7 @@ export async function s1Crawl(url: string, keys: string[], signal?: AbortSignal)
 		"Search1API",
 		keys,
 		async (key) => {
-			const body = (await (await s1Request("/crawl", key, { url }, signal)).json()) as any;
+			const body = JSON.parse(await readCapped(await s1Request("/crawl", key, { url }, signal), 8 * 1024 * 1024)) as any;
 			const r = body.results ?? {};
 			return { url: r.link ?? url, title: r.title ?? "", text: r.content ?? "" };
 		},
@@ -131,10 +131,10 @@ export async function s1Screenshot(url: string, opts: ScreenshotOptions, keys: s
 			const type = res.headers.get("content-type") ?? "image/png";
 			// An error page answered with 200 must not be saved and shown as an image.
 			if (!type.startsWith("image/")) {
-				const text = (await res.text().catch(() => "")).slice(0, 200);
+				const text = (await readCapped(res, 256 * 1024).catch(() => "")).slice(0, 200);
 				throw new Error(`Search1API returned no image${text ? `: ${text}` : ""}`);
 			}
-			return { bytes: Buffer.from(await res.arrayBuffer()), mimeType: type.split(";")[0] };
+			return { bytes: Buffer.from(await readBytesCapped(res, 16 * 1024 * 1024)), mimeType: type.split(";")[0] };
 		},
 		s1KeyProblem,
 	);
@@ -154,7 +154,7 @@ export async function s1Usage(keys: string[]) {
 					const error = { 401: "invalid_key", 402: "no_credits", 429: "rate_limited" }[res.status] ?? `HTTP ${res.status}`;
 					return { usage: null, error };
 				}
-				return { usage: Number(((await res.json()) as any).usage ?? 0), error: null };
+				return { usage: Number((JSON.parse(await readCapped(res, 256 * 1024)) as any).usage ?? 0), error: null };
 			} catch (e) {
 				return { usage: null, error: (e as Error).message };
 			}
@@ -180,7 +180,7 @@ async function tinyfishSearch(q: string, n: number, key: string, signal?: AbortS
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
 	if (!res.ok) {
-		const raw = await res.text().catch(() => "");
+		const raw = await readCapped(res, 256 * 1024).catch(() => "");
 		let message = "";
 		try {
 			const json = JSON.parse(raw);
@@ -190,7 +190,7 @@ async function tinyfishSearch(q: string, n: number, key: string, signal?: AbortS
 		}
 		throw new KeyError(`TinyFish ${res.status}${message ? `: ${message}` : ""}`, res.status);
 	}
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	const results = Array.isArray(body?.results) ? body.results : [];
 	return results.slice(0, n).map((r: any) => ({
 		title: r.title ?? "",
@@ -208,7 +208,7 @@ async function braveSearch(q: string, n: number, key: string, signal?: AbortSign
 		signal,
 	});
 	if (!res.ok) throw new KeyError(`Brave ${res.status}`, res.status);
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	return (body.web?.results ?? []).map((r: any) => ({
 		title: r.title,
 		url: r.url,
@@ -224,7 +224,7 @@ async function tavilySearch(q: string, n: number, key: string, signal?: AbortSig
 		signal,
 	});
 	if (!res.ok) throw new KeyError(`Tavily ${res.status}`, res.status);
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	return (body.results ?? []).map((r: any) => ({ title: r.title, url: r.url, snippet: r.content ?? "" }));
 }
 
@@ -245,7 +245,7 @@ async function duckSearch(q: string, n: number, signal?: AbortSignal): Promise<S
 		signal,
 	});
 	if (!res.ok) throw new Error(`DuckDuckGo ${res.status}`);
-	const html = await res.text();
+	const html = await readCapped(res, 4 * 1024 * 1024);
 	if (duckBlocked(res, html)) throw new Error("DuckDuckGo blocked the request (bot check)");
 	const out: SearchResult[] = [];
 	const block = /<div class="result results_links[\s\S]*?(?=<div class="result results_links|<\/div>\s*<\/div>\s*<div id="links_wrapper"|$)/g;
@@ -276,7 +276,7 @@ async function duckLiteSearch(q: string, n: number, signal?: AbortSignal): Promi
 		signal,
 	});
 	if (!res.ok) throw new Error(`DuckDuckGo Lite ${res.status}`);
-	const html = await res.text();
+	const html = await readCapped(res, 4 * 1024 * 1024);
 	if (duckBlocked(res, html)) throw new Error("DuckDuckGo Lite blocked the request (bot check)");
 	const links = [...html.matchAll(/<a[^>]*href="([^"]+)"[^>]*class=['"]result-link['"][^>]*>([\s\S]*?)<\/a>/g)];
 	const snippets = [...html.matchAll(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/g)];
@@ -299,7 +299,7 @@ async function braveHtmlSearch(q: string, n: number, signal?: AbortSignal): Prom
 		signal,
 	});
 	if (!res.ok) throw new Error(`Brave ${res.status}`);
-	const html = await res.text();
+	const html = await readCapped(res, 4 * 1024 * 1024);
 	const out: SearchResult[] = [];
 	for (const block of html.split('data-type="web"').slice(1)) {
 		const url = block.match(/<a[^>]*href="(https?:\/\/[^"]+)"/)?.[1];
@@ -386,7 +386,7 @@ async function routerRequest(path: string, key: string, body: unknown, signal?: 
 		body: JSON.stringify(body),
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
-	const raw = await res.text().catch(() => "");
+	const raw = await readCapped(res, 8 * 1024 * 1024).catch(() => "");
 	if (!res.ok) {
 		let message = raw.slice(0, 200);
 		try {
@@ -529,11 +529,17 @@ export async function webSearch(q: string, n: number, keys: SearchKeys, signal?:
 	if (keys.tinyfishSearch && keys.tinyfish.length) attempts.push(["tinyfish", () => withKeys("TinyFish", keys.tinyfish, (k) => tinyfishSearch(q, n, k, signal))]);
 	if (keys.braveSearch && keys.brave.length) attempts.push(["brave", () => withKeys("Brave", keys.brave, (k) => braveSearch(q, n, k, signal))]);
 	if (keys.tavilySearch && keys.tavily.length) attempts.push(["tavily", () => withKeys("Tavily", keys.tavily, (k) => tavilySearch(q, n, k, signal))]);
-	attempts.push(
-		["duckduckgo", () => duckSearch(q, n, signal)],
-		["duckduckgo-lite", () => duckLiteSearch(q, n, signal)],
-		["brave", () => braveHtmlSearch(q, n, signal)],
-	);
+	// Keyless scrapers are only a fallback when the user configured no search backend at all: a query must not be
+	// handed to DuckDuckGo/Brave behind their back while a chosen provider exists (NET-14). Keyed backends that were
+	// switched on are the user's own choice, so the chain may fail over among those.
+	const configured = attempts.length > 0;
+	if (!configured) {
+		attempts.push(
+			["duckduckgo", () => duckSearch(q, n, signal)],
+			["duckduckgo-lite", () => duckLiteSearch(q, n, signal)],
+			["brave", () => braveHtmlSearch(q, n, signal)],
+		);
+	}
 	const errors: string[] = [];
 	for (const [name, attempt] of attempts) {
 		try {
@@ -545,16 +551,21 @@ export async function webSearch(q: string, n: number, keys: SearchKeys, signal?:
 	}
 	// Every backend failing is not about the query: say so, or the model keeps trying new wordings.
 	throw new Error(
-		`Search failed (${errors.join("; ")}). Web search is unavailable right now; do not retry with other queries. Continue without it and tell the user.`,
+		`Search failed (${errors.join("; ")}). Web search is unavailable right now; do not retry with other queries. Continue without it and tell the user.` +
+			(configured ? " The keyless DuckDuckGo/Brave fallback is off while a search provider is configured." : ""),
 	);
 }
 
 // ---------------------------------------------------------------------------
 // Fetch
 
-/** Reads at most `budget` bytes of a response body, so a huge page cannot OOM the host. */
-async function readCapped(res: Response, budget: number): Promise<string> {
-	if (!res.body) return "";
+/** Reads at most `budget` bytes of a response body, so a huge answer cannot OOM the host. */
+export async function readBytesCapped(res: Response, budget: number): Promise<Uint8Array> {
+	if (!res.body) {
+		// A real empty answer has no stream; a stand-in (tests) may only have text(). Neither can grow here.
+		const bytes = new TextEncoder().encode(await res.text().catch(() => ""));
+		return bytes.length > budget ? bytes.subarray(0, budget) : bytes;
+	}
 	const reader = res.body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
@@ -582,7 +593,12 @@ async function readCapped(res: Response, budget: number): Promise<string> {
 		out.set(c, off);
 		off += c.length;
 	}
-	return new TextDecoder().decode(out);
+	return out;
+}
+
+/** [readBytesCapped] as text. Every API answer the host reads goes through this or its byte form (NET-11). */
+export async function readCapped(res: Response, budget: number): Promise<string> {
+	return new TextDecoder().decode(await readBytesCapped(res, budget));
 }
 
 /**
@@ -755,6 +771,11 @@ export async function webFetch(
 			// Resolve once, check every answer, then pin the connection to those addresses: a name that answers
 			// publicly here and privately at connect time (DNS rebinding) must not get a second, unchecked lookup.
 			const addresses = await assertPublicUrl(target, deps.resolve);
+			// Plain http to a public host is read and forwarded by anything on the way, so it is not fetched (NET-13).
+			// Local addresses already failed the check above; nothing on this machine is fetched here anyway.
+			if (target.protocol === "http:") {
+				throw new Error(`web_fetch only fetches https addresses; ${target.hostname} over plain http could be read or changed on the way. Use https.`);
+			}
 			const dispatcher = makeDispatcher(addresses);
 			agents.push(dispatcher);
 			res = (await doFetch(target.href, {

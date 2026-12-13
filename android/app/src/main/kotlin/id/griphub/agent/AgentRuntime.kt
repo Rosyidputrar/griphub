@@ -94,7 +94,7 @@ object AgentRuntime {
         listOf(agentDir, workspace, tmp, gitTemplates, File(home, ".ssh")).forEach { it.mkdirs() }
         linkBinaries(nativeDir, bin, gitExec)
         val caFile = File(context.filesDir, "cacerts.pem")
-        exportTrustedCerts(caFile)
+        exportTrustedCerts(context, caFile)
 
         val env = linkedMapOf(
             "HOME" to home.path,
@@ -289,16 +289,22 @@ object AgentRuntime {
     }
 
     /**
-     * Node only trusts its bundled Mozilla roots. Hand it everything Android
-     * trusts too (system and user-installed CAs), so TLS works behind the
-     * same proxies and VPNs the rest of the phone works behind.
+     * Node only trusts its bundled Mozilla roots and Android's system CAs. User-installed CAs are deliberately not
+     * exported by default (NET-02): Android apps do not trust them unless they opt in, and a user CA added by malware
+     * or a proxy profile would otherwise let Node read the router key and every other TLS answer. Set
+     * GRIPHUB_TRUST_USER_CAS=1 (or create <filesDir>/trust-user-cas) to include them, for an enterprise proxy the
+     * user really chose. Same for the git/curl bundle, which shares the file.
      */
-    private fun exportTrustedCerts(dest: File) {
+    private fun exportTrustedCerts(context: Context, dest: File) {
         try {
+            val trustUser = System.getenv("GRIPHUB_TRUST_USER_CAS") == "1" ||
+                File(context.filesDir, "trust-user-cas").exists()
             val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
             val encoder = Base64.getMimeEncoder(64, "\n".toByteArray())
             val pem = StringBuilder()
             for (alias in store.aliases()) {
+                // Android names user-installed roots "user:<subject>"; everything else in this store is a system root.
+                if (!trustUser && alias.startsWith("user:")) continue
                 val cert = store.getCertificate(alias) as? X509Certificate ?: continue
                 pem.append("-----BEGIN CERTIFICATE-----\n")
                     .append(encoder.encodeToString(cert.encoded))

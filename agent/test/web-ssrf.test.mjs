@@ -79,6 +79,23 @@ test("a loop of redirects ends", async () => {
 	assert.equal(asked.length, 11);
 });
 
+test("plain http to a public host is refused instead of being read (NET-13)", async () => {
+	const { fetchFn, asked } = fake({ "http://a.example/page": [200, "readable on the way"] });
+	for (const u of ["http://a.example/page", "http://93.184.216.34/"]) {
+		await assert.rejects(webFetch(u, undefined, { fetch: fetchFn, resolve: publicOnly }), /https/, u);
+	}
+	assert.equal(asked.length, 0, "nothing was sent over plain http");
+});
+
+test("a redirect from https to a public http page is refused too", async () => {
+	const { fetchFn, asked } = fake({
+		"https://a.example/go": [302, "http://b.example/plain"],
+		"http://b.example/plain": [200, "readable on the way"],
+	});
+	await assert.rejects(webFetch("https://a.example/go", undefined, { fetch: fetchFn, resolve: publicOnly }), /https/);
+	assert.equal(asked.length, 1, "only the https hop was requested");
+});
+
 test("an address of this machine is refused before anything is sent (a real server that would have answered)", async () => {
 	let hits = 0;
 	const server = createServer((_, res) => {
