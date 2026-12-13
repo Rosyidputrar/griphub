@@ -32,10 +32,11 @@ class ScanNeedsConsent implements Exception {
 
 class AgentController extends ChangeNotifier {
   AgentController(this.client) : features = Features(client) {
-    client.records.listen(_onRecord);
+    _records = client.records.listen(_onRecord);
   }
 
   final AgentClient client;
+  StreamSubscription<Map<String, dynamic>>? _records;
   late final integrations = Integrations(client);
 
   /// Made with the controller, not on first use: it keeps approvals and runs from the host's records, and one that
@@ -423,6 +424,7 @@ class AgentController extends ChangeNotifier {
 
   AssistantEntry? _streaming;
   Timer? _notifyTimer;
+  Timer? _unlockTimer;
 
   bool get hasModel => model != null;
 
@@ -707,7 +709,8 @@ class AgentController extends ChangeNotifier {
   void _unlockViewSoon() {
     final chat = sessionFile;
     final title = chatTitle;
-    Timer(const Duration(milliseconds: 400), () async {
+    _unlockTimer?.cancel();
+    _unlockTimer = Timer(const Duration(milliseconds: 400), () async {
       final v = viewing;
       if (v == null || busy) return;
       if (chat != null) finishedUnseen.add(chat);
@@ -1657,6 +1660,9 @@ class AgentController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _records?.cancel();
+    _records = null;
+    _unlockTimer?.cancel();
     bootStatus.dispose();
     _notifyTimer?.cancel();
     authRecords.close();

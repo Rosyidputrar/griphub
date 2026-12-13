@@ -100,6 +100,12 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
   Timer? debounce;
   bool loading = true;
 
+  /// Why the page could not be shown (a dead server, a refused connection); null when it loaded.
+  String? error;
+
+  /// The address of the page in the WebView now, so an HTTP error on a picture or script is not mistaken for the page.
+  String? _pageUrl;
+
   @override
   void initState() {
     super.initState();
@@ -125,8 +131,31 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
             }
             return NavigationDecision.prevent;
           },
-          onPageStarted: (_) => setState(() => loading = true),
+          onPageStarted: (url) => setState(() {
+            loading = true;
+            error = null;
+            _pageUrl = url;
+          }),
           onPageFinished: (_) => setState(() => loading = false),
+          onWebResourceError: (e) {
+            // A missing picture or font should not replace the page; a page that could not be opened at all should.
+            if (!mounted || e.isForMainFrame == false) return;
+            setState(() {
+              loading = false;
+              error = '${tr('Could not open the preview')} ${e.description} (${e.errorCode})';
+            });
+          },
+          onHttpError: (e) {
+            final code = e.response?.statusCode;
+            final uri = e.response?.uri?.toString();
+            if (!mounted || code == null) return;
+            // Only the page itself: a 404 for one of its images leaves the page on screen.
+            if (uri == null || (uri != widget.url && uri != _pageUrl)) return;
+            setState(() {
+              loading = false;
+              error = '${tr('Could not open the preview')} (HTTP $code)';
+            });
+          },
         ),
       );
     final platform = controller.platform;
@@ -156,6 +185,7 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
   }
 
   void _reload({bool force = false}) {
+    if (error != null && mounted) setState(() => error = null);
     if (widget.url != null) {
       controller.loadRequest(Uri.parse(widget.url!));
       return;
@@ -171,6 +201,7 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final text = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -202,6 +233,12 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
           ],
         ),
         actions: [
+          if (widget.url != null)
+            IconButton(
+              tooltip: tr('Open'),
+              icon: const Icon(LucideIcons.externalLink, size: 20),
+              onPressed: () => openLink(context, widget.url!),
+            ),
           IconButton(
             tooltip: tr('Reload'),
             icon: const Icon(LucideIcons.refreshCw, size: 20),
@@ -219,7 +256,23 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
       // Hybrid composition lets Android draw the WebView itself. The default
       // texture mode copies every frame into Flutter, which for animated pages
       // means a buffer lock (and a "lockHardwareCanvas" log line) per frame.
-      body: controller.platform is AndroidWebViewController
+      body: error != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(LucideIcons.unplug, size: 32, color: p.muted),
+                    const SizedBox(height: 12),
+                    Text(error!, textAlign: TextAlign.center, style: text.bodyMedium),
+                    const SizedBox(height: 12),
+                    TextButton(onPressed: () => _reload(force: true), child: Text(tr('Try again'))),
+                  ],
+                ),
+              ),
+            )
+          : controller.platform is AndroidWebViewController
           ? WebViewWidget.fromPlatformCreationParams(
               params: AndroidWebViewWidgetCreationParams(
                 controller: controller.platform as AndroidWebViewController,

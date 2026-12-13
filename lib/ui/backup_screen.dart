@@ -92,7 +92,7 @@ class _BackupScreenState extends State<BackupScreen> {
     try {
       final picked = widget.pickFile != null
           ? await widget.pickFile!()
-          : (await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['zip', 'ghb'])).firstOrNull?.path;
+          : (await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['zip', 'ghb', 'ghs'])).firstOrNull?.path;
       if (picked == null || !mounted) return;
       if (!_server) {
         setState(() => _path.text = picked);
@@ -131,15 +131,64 @@ class _BackupScreenState extends State<BackupScreen> {
     if (u != null && u != keep) await agent.fs.delete(u).catchError((Object _) {});
   }
 
-  Future<void> _restore() async {
-    final path = _path.text.trim();
-    if (path.isEmpty) return;
-    // A phone agent's automatic backup (encrypted): its own flow, asking for the recovery code.
-    if (!_server && path.endsWith('.ghb')) {
+  /// Restores an encrypted automatic backup with its recovery code. On a server the host decrypts and puts it in place
+  /// there and is restarted; on the phone the existing flow does the same.
+  Future<void> _restoreEncrypted(String path) async {
+    if (!_server) {
       await restorePhoneBackup(context, agent, path);
       return;
     }
-    final ok = await showDialog<bool>(
+    final code = TextEditingController();
+    final key = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(tr('Recovery code')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(tr('The code the backups were made with (64 characters).'), style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 12),
+            TextField(
+              controller: code,
+              autocorrect: false,
+              style: const TextStyle(fontFamily: mono, fontSize: 13),
+              decoration: InputDecoration(labelText: tr('Recovery code')),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(context, code.text.trim()), child: Text(tr('Restore'))),
+        ],
+      ),
+    );
+    code.dispose();
+    if (key == null || key.isEmpty || !mounted) return;
+    setState(() => _restoring = true);
+    try {
+      final r = (await agent.client.call<Map>('backup_restore_server', {'path': path, 'key': key}))
+          .cast<String, dynamic>();
+      if (path == _uploaded) await _dropUploaded();
+      await agent.restart();
+      _snack(tr('Restored {n} files').replaceAll('{n}', '${r['restored']}'));
+    } catch (e) {
+      _snack(friendlyError(e));
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
+  Future<void> _restore() async {
+    final path = _path.text.trim();
+    if (path.isEmpty) return;
+    // An automatic backup (encrypted .ghb from the phone, .ghs snapshot from the phone or the server): decrypted and
+    // put in place by the host with the recovery code, not the plain-zip restore below.
+    if (path.endsWith('.ghb') || path.endsWith('.ghs')) {
+      await _restoreEncrypted(path);
+      return;
+    }    final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(tr('Restore backup?')),

@@ -121,4 +121,16 @@ Penjelasan.
     // Users read this inside the app: no repository, account, link or commit.
     expect(text, isNot(matches(RegExp(r'github\.com|seseegy|rosyid|pull request|PR #|\b[0-9a-f]{7,40}\b|[\u200b-\u200f\u2060\ufeff]', caseSensitive: false))));
   });
+
+  test('the English CHANGELOG has the same versions, all with something in them', () {
+    final text = File('CHANGELOG.en.md').readAsStringSync();
+    final english = parseChangelog(text);
+    final indonesian = parseChangelog(File('CHANGELOG.md').readAsStringSync());
+    expect(english.map((v) => v.key), indonesian.map((v) => v.key), reason: 'no version is missing from either copy');
+    for (final v in english) {
+      expect(v.groups, isNotEmpty, reason: v.key);
+      expect(v.date, isNotEmpty, reason: v.key);
+    }
+    expect(text, isNot(matches(RegExp(r'github\.com|seseegy|rosyid|pull request|PR #|\b[0-9a-f]{7,40}\b', caseSensitive: false))));
+  });
 }
