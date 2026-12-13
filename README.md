@@ -23,7 +23,8 @@ container, searches the web, and ships your project to GitHub Pages, Vercel or y
 Chat runs through [GripHub Router](https://griphubrouter.web.id) (`griphubrouter.web.id/v1`, OpenAI-compatible):
 one API key unlocks 50+ models — Claude, GPT, Gemini, DeepSeek, GLM, Kimi, Qwen and more. Usage is billed in
 GripHub credits (1 credit = Rp 300); the Usage screen shows live balance, credit cost estimates per model, and
-the nearest credit expiry. Other OpenAI-compatible endpoints can be added as custom providers.
+the nearest credit expiry. This build connects only to GripHub Router; there is no way to add another
+OpenAI-compatible endpoint.
 
 ## Privacy in one paragraph
 

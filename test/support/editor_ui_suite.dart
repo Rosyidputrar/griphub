@@ -232,6 +232,24 @@ void editorUiSuite(FsVariant variant) {
       await settle(tester);
       expect(File(p('latin.txt')).readAsBytesSync(), original);
     });
+
+    testWidgets('a valid UTF-8 file full of control bytes opens as binary, not as editable text', (tester) async {
+      // Every other byte is 0x01, which is valid UTF-8: the old NUL-only check would have loaded it as text.
+      final original = List<int>.generate(200, (i) => i.isEven ? 0x61 : 0x01);
+      File(p('bin.dat')).writeAsBytesSync(original);
+      agent = await variant.makeAgent(tester, dir);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: EditorScreen(agent: agent, path: p('bin.dat')),
+        ),
+      );
+      await settle(tester);
+
+      expect(find.text('Binary file'), findsOneWidget);
+      expect(find.byTooltip('Save'), findsNothing);
+      expect(File(p('bin.dat')).readAsBytesSync(), original);
+    });
   });
 }
 

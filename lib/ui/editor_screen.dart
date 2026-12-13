@@ -54,6 +54,25 @@ const _maxEditableBytes = 1536 * 1024;
 /// How much of a file too large to edit is read for the read-only view (never the whole file).
 const _headBytes = 16 * 1024;
 
+/// Whether [bytes] look like a binary file rather than text (FUNC-B-09). A NUL anywhere is conclusive; so is a UTF-16
+/// BOM (the editor only writes UTF-8). Otherwise a sample is checked for other control characters: text may carry a
+/// tab, a newline or an escape now and then, but a file where more than one byte in fifty is a control is not text.
+bool looksBinaryContent(List<int> bytes) {
+  if (bytes.isEmpty) return false;
+  if (bytes.length >= 2 &&
+      ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF))) {
+    return true;
+  }
+  if (bytes.contains(0)) return true;
+  final n = bytes.length < 65536 ? bytes.length : 65536;
+  var control = 0;
+  for (var i = 0; i < n; i++) {
+    final b = bytes[i];
+    if (b < 0x09 || (b > 0x0D && b < 0x20) || b == 0x7F) control++;
+  }
+  return control >= 4 && control * 50 > n;
+}
+
 /// A full code editor for one project file, so small fixes don't need a round trip through the agent.
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, required this.agent, required this.path, this.line});
@@ -189,8 +208,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       _size = stat.exists ? stat.size : bytes.length;
       _diskBytes = bytes;
       _diskModified = stat.exists ? stat.modified : null;
-      final head = bytes.length > 8192 ? bytes.sublist(0, 8192) : bytes;
-      if (head.contains(0)) {
+      if (looksBinaryContent(bytes)) {
         setState(() {
           _binary = true;
           _loading = false;

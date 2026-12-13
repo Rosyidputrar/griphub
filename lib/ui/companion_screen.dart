@@ -24,12 +24,45 @@ String hideCompanionPointer(String text) =>
 
 Future<void> startCompanion(BuildContext context, AgentController agent, {bool openPanel = false}) async {
   try {
+    // "Start in the panel" cannot work without "Display over other apps": ask before Android takes the capture
+    // consent, so a denied overlay does not leave a companion running with no panel to guide from (FUNC-C-05).
+    if (openPanel && !await agent.client.overlayPermission()) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr('Allow GripHub to display over other apps to show the panel.')),
+            action: SnackBarAction(
+              label: tr('Open settings'),
+              onPressed: () => agent.client.requestOverlayPermission().catchError((_) {}),
+            ),
+          ),
+        );
+      }
+      return;
+    }
     // The panel shows plain chats: from Settings, with a coding chat open, the companion starts in a new plain chat
     // (the one the panel will show), not in the coding chat it would then leave.
     if (openPanel && !agent.isChat && !agent.busy) await agent.newSession(chat: true);
     final ok = await ScreenCompanion.instance.start(agent);
     if (!ok) return;
-    if (openPanel) await agent.client.panelOpen();
+    if (openPanel) {
+      var shown = false;
+      try {
+        shown = await agent.client.panelOpen();
+      } catch (_) {
+        // Treated as "the panel did not open": the capture must not keep running unseen.
+        shown = false;
+      }
+      if (!shown) {
+        // The panel is the only place the user can guide the companion from: do not leave it capturing unseen.
+        await ScreenCompanion.instance.stop(agent);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(tr("Couldn't open the panel, so the screen companion was stopped."))),
+          );
+        }
+      }
+    }
   } catch (e) {
     if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
   }

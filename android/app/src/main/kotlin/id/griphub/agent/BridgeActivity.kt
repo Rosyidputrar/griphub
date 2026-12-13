@@ -426,6 +426,18 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                         }
                         result.success(null)
                     }
+                    "notificationsEnabled" -> {
+                        val manager = getSystemService(android.app.NotificationManager::class.java)
+                        result.success(manager?.areNotificationsEnabled() == true)
+                    }
+                    // Android's own page for this app's notifications: the way back after the permission was declined.
+                    "notificationSettings" -> {
+                        startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                        )
+                        result.success(null)
+                    }
                     // The floating panel (Fitur 4): whether it may show, the way to allow it, and its own controls.
                     "overlayPermission" -> result.success(Overlay.allowed(this))
                     "requestOverlayPermission" -> {
