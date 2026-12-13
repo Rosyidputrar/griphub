@@ -108,7 +108,8 @@ jobs:
         run: flutter pub get
 
       - name: Analyze
-        run: flutter analyze
+        # Infos are noisy on the current stable (material.dart deprecations); errors and warnings still fail.
+        run: flutter analyze --no-fatal-infos
 
       # Those tests must run here, not skip: a missing Node side or sshd fails them.
       - name: Test
