@@ -129,6 +129,8 @@ test("#6 undo: lists what it deletes, and keeps what the user ticks", async () =
 });
 
 test("#1 SSH deploy uploads exactly what the other targets do: no .env or dotfiles", async () => {
+	const secure = await bundle("secure");
+	secure.initStoreKey("0".repeat(64));
 	const { Integrations, walk, skippedEntries } = await bundle("integrations");
 	const proj = tmp("site-");
 	write(proj, "index.html", "<h1>hi</h1>");
@@ -156,7 +158,10 @@ test("#1 SSH deploy uploads exactly what the other targets do: no .env or dotfil
 	process.env.HOME = home;
 	process.env.PATH = `${bin}:${process.env.PATH}`;
 	try {
-		const it = new Integrations(agentDir, proj);
+		const it = new Integrations(agentDir, proj, {
+			// NET-05: a host without a pinned key reads it before the deploy; this test is about the files sent.
+			sshKeyscan: async () => "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIABn0o4m7AzJb8wgXq1z+8+KtuqK5nyX6AX9nOQI2zVG",
+		});
 		it.store.sshHosts = [{ id: "h1", name: "box", host: "example.test", user: "me", path: remote }];
 		const plan = await it.deployPlan("ssh", proj, { hostId: "h1" });
 		assert.equal(plan.files, 2);

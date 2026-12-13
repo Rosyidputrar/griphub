@@ -12,6 +12,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 mkdirSync(join(here, "..", "build"), { recursive: true });
 const out = mkdtempSync(join(here, "..", "build", "ssh-host-test-"));
 
+const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIABn0o4m7AzJb8wgXq1z+8+KtuqK5nyX6AX9nOQI2zVG";
+
 /** Bundles one source module (its own imports included) and imports it. */
 async function bundle(name) {
 	const outfile = join(out, `${name}.mjs`);
@@ -37,7 +39,10 @@ test("NET-06: SSH hosts reject line breaks, spaces and out-of-range ports", asyn
 	const previous = process.env.HOME;
 	process.env.HOME = home;
 	try {
-		const it = new Integrations(mkdtempSync(join(out, "agent-")), mkdtempSync(join(out, "ws-")));
+		const it = new Integrations(mkdtempSync(join(out, "agent-")), mkdtempSync(join(out, "ws-")), {
+			// NET-05: saving a host now reads its key first; these tests are about the values, not the network.
+			sshKeyscan: async () => hostKey,
+		});
 
 		for (const host of [
 			"example.test\nProxyCommand evil",
@@ -46,23 +51,23 @@ test("NET-06: SSH hosts reject line breaks, spaces and out-of-range ports", asyn
 			"example.test\tProxyCommand evil",
 			"-oProxyCommand=evil",
 		]) {
-			assert.throws(() => it.saveSshHost({ host, user: "me" }), /host must be a hostname or IP/, host);
+			await assert.rejects(it.saveSshHost({ host, user: "me" }), /host must be a hostname or IP/, host);
 		}
 		for (const user of ["Me", "me name", "me\nProxyCommand evil", "-me", "m".repeat(33), ""]) {
-			assert.throws(() => it.saveSshHost({ host: "example.test", user }), /user/, user);
+			await assert.rejects(it.saveSshHost({ host: "example.test", user }), /user/, user);
 		}
 		for (const port of [0, -1, 65536, 1.5, Number.NaN]) {
-			assert.throws(() => it.saveSshHost({ host: "example.test", user: "me", port }), /port must be a whole number/, `${port}`);
+			await assert.rejects(it.saveSshHost({ host: "example.test", user: "me", port }), /port must be a whole number/, `${port}`);
 		}
 
 		// Valid values are trimmed and the defaults kept.
-		it.saveSshHost({ host: "  example.test  ", user: "  me  " });
+		await it.saveSshHost({ host: "  example.test  ", user: "  me  " });
 		assert.deepEqual(
 			it.summary().ssh.hosts.map((h) => [h.host, h.user, h.port]),
 			[["example.test", "me", 22]],
 		);
-		it.saveSshHost({ host: "2001:db8::1", user: "root", port: 2222 });
-		it.saveSshHost({ host: "box_lan.local", user: "deploy_bot", port: "2200" });
+		await it.saveSshHost({ host: "2001:db8::1", user: "root", port: 2222 });
+		await it.saveSshHost({ host: "box_lan.local", user: "deploy_bot", port: "2200" });
 		assert.deepEqual(
 			it.summary().ssh.hosts.map((h) => [h.host, h.user, h.port]),
 			[

@@ -225,6 +225,12 @@ class RemoteSetup {
   /// Termux build, and it only links with that environment's LD_LIBRARY_PATH pointing at the app's native
   /// libraries — a bare Process.run inherits the app process's environment, which has no such path, and the
   /// linker fails with "library libandroid-support.so not found".
+  ///
+  /// No passphrase, by design (SECR-04): every ssh here is `BatchMode yes` with no terminal, so nothing could type
+  /// one in. This is the app's own deploy key for the server, not the user's personal key; the copy on the phone is
+  /// protected by app-private storage and file modes (0700 folder, 0600 key), not by the Keystore. Wrapping it for
+  /// SSH_ASKPASS would need a passphrase source the ssh process can read, i.e. the passphrase in the app's storage
+  /// again, so the honest bound is what the modes give.
   Future<String> ensureKey({Map<String, String>? env}) async {
     Directory(sshDir).createSync(recursive: true);
     final pub = File('$keyPath.pub');
@@ -242,6 +248,7 @@ class RemoteSetup {
         keyPath,
       ], environment: env);
       if (r.exitCode != 0) throw StateError('Could not make an ssh key: ${r.stderr}'.trim());
+      await _restrictPermissions();
     }
     if (!pub.existsSync()) {
       final r = await Process.run(sshKeygen, ['-y', '-f', keyPath], environment: env);
@@ -255,6 +262,17 @@ class RemoteSetup {
   void forgetKey() {
     for (final f in [keyPath, '$keyPath.pub']) {
       if (File(f).existsSync()) File(f).deleteSync();
+    }
+  }
+
+  /// Best effort: ssh-keygen already writes 0600 and the folder normally follows the umask, so a missing `chmod` in
+  /// the app's bin folder is not an error. It only makes the modes explicit where one exists.
+  Future<void> _restrictPermissions() async {
+    try {
+      await Process.run('chmod', ['700', sshDir]);
+      await Process.run('chmod', ['600', keyPath]);
+    } on ProcessException {
+      // No chmod here: ssh-keygen's own 0600 is what protects the key.
     }
   }
 
