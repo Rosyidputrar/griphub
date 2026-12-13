@@ -53,7 +53,7 @@ them on, go through ntfy with a generic title only.
 - **Terminal.** Multi-tab terminal with SSH to saved servers.
 - **Agent controls.**
   - Approval modes: ask for everything, ask for risky actions only, or bypass all approvals.
-  - Plan mode, message queue, and fork or edit-and-resend on any message.
+  - Plan mode, message queue, and fork or edit-and-resend from any user message.
   - Background tasks and schedules, and background jobs: a long command runs while the agent goes on, and its
     result calls the chat back.
   - MCP servers, skills (with a searchable skills catalogue), prompt templates and slash commands.

@@ -46,12 +46,15 @@ Future<void> openChat(
   String? prompt,
   List<Attachment> attachments = const [],
   bool listen = false,
-}) => Navigator.of(context).push(
-  MaterialPageRoute(
+  ValueChanged<ModalRoute<void>>? onRoute,
+}) {
+  final route = MaterialPageRoute<void>(
     builder: (_) =>
         ChatScreen(agent: agent, initialPrompt: prompt, initialAttachments: attachments, listenOnOpen: listen),
-  ),
-);
+  );
+  onRoute?.call(route);
+  return Navigator.of(context).push(route);
+}
 
 /// The app's home: tabs plus a floating navigation bar.
 class HomeShell extends StatefulWidget {
@@ -333,9 +336,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         if (mounted) await openChat(context, agent);
       case 'pick_model':
         if (!mounted) return;
-        unawaited(openChat(context, agent));
-        await Future<void>.delayed(const Duration(milliseconds: 350));
-        if (mounted) await showModelSheet(context, agent);
+        // The model sheet belongs over the chat, once its page transition has finished: a fixed wait both lagged behind
+        // a slow first frame and raced it. The route's own completion is instant when animations are off (MOT-11).
+        late final ModalRoute<void> chatRoute;
+        unawaited(openChat(context, agent, onRoute: (route) => chatRoute = route));
+        await chatRoute.completed;
+        if (mounted && chatRoute.isCurrent) await showModelSheet(context, agent);
       case 'open_usage':
         if (mounted) await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => UsageScreen(agent: agent)));
       // "Tanya GripHub" while the panel may not show over other apps: the selection in a new chat, and the way to the
@@ -1703,6 +1709,9 @@ class _ProjectsTab extends StatefulWidget {
 class _ProjectsTabState extends State<_ProjectsTab> {
   String query = '';
 
+  /// Folders outside the workspace that a coding chat was opened in, newest first (FUNC-B-07).
+  List<ProjectInfo> _external = const [];
+
   /// Why the last refresh failed. The list is a refresh away from being right; an empty state would say "no projects",
   /// which is not what an unreachable host means.
   Object? _error;
@@ -1716,13 +1725,33 @@ class _ProjectsTabState extends State<_ProjectsTab> {
     unawaited(_refresh());
   }
 
+  @override
+  void didUpdateWidget(_ProjectsTab old) {
+    super.didUpdateWidget(old);
+    // A chat may have been opened in a folder outside the workspace since this tab was last looked at.
+    if (widget.active && !old.active) unawaited(_refresh());
+  }
+
   Future<void> _refresh() async {
     if (mounted && _error != null) setState(() => _error = null);
     try {
       await it.refreshProjects();
     } catch (e) {
       if (mounted) setState(() => _error = e);
+      return;
     }
+    try {
+      final external = await externalProjects(agent);
+      if (mounted) setState(() => _external = external);
+    } catch (_) {
+      // Offline or an older host: the workspace projects still show.
+    }
+  }
+
+  /// Whether [project] is inside the workspace; a folder opened from elsewhere is not ours to delete as a project.
+  bool _inWorkspace(ProjectInfo project) {
+    final workspace = agent.info['workspace'] as String? ?? '';
+    return workspace.isNotEmpty && (project.path == workspace || project.path.startsWith('$workspace/'));
   }
 
   /// The project being opened, from the tap until its chat is on screen (finding its latest chat is a round trip too).
@@ -1770,14 +1799,15 @@ class _ProjectsTabState extends State<_ProjectsTab> {
                     title: tr('Open'),
                     onTap: () => Navigator.pop(context, 'open'),
                   ),
-                  SettingsRow(
-                    icon: LucideIcons.trash2,
-                    color: context.palette.danger,
-                    title: tr('Delete project'),
-                    subtitle: tr('Removes the folder from this phone'),
-                    destructive: true,
-                    onTap: () => Navigator.pop(context, 'delete'),
-                  ),
+                  if (_inWorkspace(project))
+                    SettingsRow(
+                      icon: LucideIcons.trash2,
+                      color: context.palette.danger,
+                      title: tr('Delete project'),
+                      subtitle: tr('Removes the folder from this phone'),
+                      destructive: true,
+                      onTap: () => Navigator.pop(context, 'delete'),
+                    ),
                 ],
               ),
             ],
@@ -1803,7 +1833,12 @@ class _ProjectsTabState extends State<_ProjectsTab> {
   Widget _body(BuildContext context) {
     final p = context.palette;
     final text = Theme.of(context).textTheme;
-    final projects = it.projects.where((x) => query.isEmpty || x.name.toLowerCase().contains(query)).toList();
+    // Sessions opened in a folder outside the workspace still belong here as projects (FUNC-B-07).
+    final seen = <String>{};
+    final projects = <ProjectInfo>[
+      for (final pr in [..._external, ...it.projects])
+        if (seen.add(pr.path) && (query.isEmpty || pr.name.toLowerCase().contains(query))) pr,
+    ];
     return SafeArea(
           bottom: false,
           child: RefreshIndicator(
