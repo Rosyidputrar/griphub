@@ -8,11 +8,12 @@
  * (crawl) and take screenshots.
  */
 
-import { lookup as dnsLookup } from "node:dns";
+import dns from "node:dns";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { Type } from "typebox";
+import { Agent, fetch as undiciFetch } from "undici";
 import { KeyError, withKeys } from "./keyring.js";
 
 const UA =
@@ -630,33 +631,107 @@ export function isPrivateAddress(ip: string): boolean {
 
 type Resolve = (host: string) => Promise<string[]>;
 
-/** Every address [host] resolves to, through the same lookup the connection will use (the DoH one when it is on). */
+/**
+ * Every address [host] resolves to, through the same lookup the connection will use. `dns.lookup` is read at call
+ * time on purpose: the DoH setup (dns.ts) replaces `dns.lookup` after this module loads, so a named import would keep
+ * answering from system DNS while the connection used DoH (or the other way around).
+ */
 const resolveAll: Resolve = (host) =>
 	new Promise((ok, fail) =>
-		dnsLookup(host, { all: true }, (err, addresses) => (err ? fail(err) : ok((addresses as { address: string }[]).map((a) => a.address)))),
+		dns.lookup(host, { all: true }, (err, addresses) => (err ? fail(err) : ok((addresses as { address: string }[]).map((a) => a.address)))),
 	);
 
 /** Throws unless [url] is a public web address: its host (an address, or every address its name resolves to) must not be private. */
-export async function assertPublicUrl(url: URL, resolve: Resolve = resolveAll): Promise<void> {
+export async function assertPublicUrl(url: URL, resolve: Resolve = resolveAll): Promise<string[]> {
 	if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error(`web_fetch only fetches http and https addresses, not ${url.protocol}`);
 	const host = url.hostname.replace(/^\[|\]$/g, "");
 	const refuse = () =>
 		new Error(`web_fetch only reaches public web addresses, and ${host} is a private or local one. For something on this machine, use a shell command such as curl.`);
 	if (isIP(host)) {
 		if (isPrivateAddress(host)) throw refuse();
-		return;
+		return [host];
 	}
 	if (host === "localhost" || host.endsWith(".localhost")) throw refuse();
 	const addresses = await resolve(host);
 	// Any private answer refuses it: a name that is public for one lookup and private for the next is the attack.
-	if (addresses.some(isPrivateAddress)) throw refuse();
+	if (addresses.length === 0 || addresses.some(isPrivateAddress)) throw refuse();
+	return addresses;
 }
+
+// ---------------------------------------------------------------------------
+// URL secrets (DLP)
+
+/** Query parameters that name a credential rather than a filter. */
+const SECRET_PARAM =
+	/^(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|api[_-]?key|apikey|key|secret|client[_-]?secret|password|passwd|pwd|auth|authorization|signature|sig)$/i;
+
+/** Path segments that name a credential; a random-looking segment right after one is treated as a token. */
+const SECRET_PATH = /^(?:access[_-]?token|token|key|apikey|secret|password|auth|authorize|signin|login|invite|verify|confirm|session|reset)$/i;
+
+/** Whether [value] is long and random-looking enough to be a credential, not a word or a slug. */
+function looksLikeSecret(value: string): boolean {
+	const v = value.trim();
+	if (/^[0-9a-f]{32,}$/i.test(v)) return true; // hex token, md5/sha-sized
+	if (v.length < 32) return false;
+	if (!/^[A-Za-z0-9+/_=-]+$/.test(v)) return false;
+	// Base64/base64url: long, and mixing cases and digits. Ordinary paths and words do not.
+	return /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v);
+}
+
+/**
+ * Throws when [url] visibly carries a credential. This is a heuristic, not a scanner: a query parameter named
+ * token/key/secret/password with a long random value, any long hex/base64 query value, or a token right after a
+ * path word such as /reset/ or /token/. Plain page addresses, including commit hashes and image names, pass.
+ */
+export function assertNoSecretInUrl(url: URL): void {
+	const refuse = (where: string) =>
+		new Error(
+			`This URL was not sent because it looks like it contains a credential (${where}). ` +
+				"Remove the token, key, password or signature from the URL and use a plain page address.",
+		);
+	for (const [name, value] of url.searchParams) {
+		if (SECRET_PARAM.test(name) && value.trim().length >= 8 && (looksLikeSecret(value) || value.trim().length >= 16)) throw refuse(`the ${name} parameter`);
+		if (looksLikeSecret(value)) throw refuse(`the ${name} parameter`);
+	}
+	// Only a random segment that follows a credential-ish word. A bare 40-hex commit path is an ordinary URL.
+	const segments = url.pathname.split("/").filter(Boolean);
+	for (let i = 1; i < segments.length; i++) {
+		if (SECRET_PATH.test(segments[i - 1]) && looksLikeSecret(segments[i])) throw refuse("the path");
+	}
+}
+
+/** A `dns.lookup`-shaped function that only returns the addresses already validated for this connection. */
+export function pinnedLookup(addresses: string[]) {
+	return (hostname: string, options: any, callback: any) => {
+		const opts = typeof options === "number" ? { family: options } : (options ?? {});
+		const matching = opts.family ? addresses.filter((a) => isIP(a) === opts.family) : addresses;
+		const use = (matching.length ? matching : addresses).map((address) => ({ address, family: isIP(address) as 4 | 6 }));
+		if (use.length === 0) {
+			callback(new Error(`no validated address for ${hostname}`));
+			return;
+		}
+		if (opts.all) callback(null, use);
+		else callback(null, use[0].address, use[0].family);
+	};
+}
+
+/** An undici dispatcher whose connection goes to the validated IP, while Host and TLS SNI stay the real hostname. */
+function createPinnedAgent(addresses: string[]) {
+	return new Agent({ connect: { lookup: pinnedLookup(addresses) } });
+}
+
+type DispatcherFactory = (addresses: string[]) => Agent;
 
 const MAX_REDIRECTS = 10;
 
-export async function webFetch(url: string, signal?: AbortSignal, deps: { fetch?: typeof fetch; resolve?: Resolve } = {}) {
+export async function webFetch(
+	url: string,
+	signal?: AbortSignal,
+	deps: { fetch?: typeof fetch; resolve?: Resolve; dispatcher?: DispatcherFactory } = {},
+) {
 	if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-	const doFetch = deps.fetch ?? fetch;
+	const doFetch = deps.fetch ?? (undiciFetch as unknown as typeof fetch);
+	const makeDispatcher = deps.dispatcher ?? createPinnedAgent;
 	// The caller may never abort, so cap the wait at 60s (combined with the
 	// caller's signal) and the body at 5 MB: the tool pages the text
 	// afterwards anyway (max 60k chars per call), so nothing is lost.
@@ -669,17 +744,24 @@ export async function webFetch(url: string, signal?: AbortSignal, deps: { fetch?
 	}
 	let res: Response;
 	let raw: string;
+	const agents: Agent[] = [];
 	try {
 		// Redirects are followed here, one hop at a time, so that every address is looked at before it is fetched: an
 		// attacker's page that answers 302 to http://169.254.169.254/ would otherwise be followed inside fetch.
 		let target = new URL(url);
+		assertNoSecretInUrl(target);
 		for (let hop = 0; ; hop++) {
-			await assertPublicUrl(target, deps.resolve);
-			res = await doFetch(target.href, {
+			// Resolve once, check every answer, then pin the connection to those addresses: a name that answers
+			// publicly here and privately at connect time (DNS rebinding) must not get a second, unchecked lookup.
+			const addresses = await assertPublicUrl(target, deps.resolve);
+			const dispatcher = makeDispatcher(addresses);
+			agents.push(dispatcher);
+			res = (await doFetch(target.href, {
 				headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5" },
 				redirect: "manual",
 				signal: ctrl.signal,
-			});
+				dispatcher,
+			} as RequestInit)) as unknown as Response;
 			const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
 			if (!location) break;
 			if (hop >= MAX_REDIRECTS) throw new Error(`web_fetch stopped after ${MAX_REDIRECTS} redirects`);
@@ -693,6 +775,8 @@ export async function webFetch(url: string, signal?: AbortSignal, deps: { fetch?
 	} finally {
 		clearTimeout(timer);
 		signal?.removeEventListener("abort", onCallerAbort);
+		// Agents hold sockets; close them only after the body above has been read.
+		await Promise.allSettled(agents.map((a) => a.close()));
 	}
 }
 
@@ -1009,10 +1093,14 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				const k = keys();
 				let page: { url: string; status?: number; title: string; text: string } | null = null;
 				let note = "";
+				const normalized = /^https?:\/\//i.test(params.url) ? params.url : `https://${params.url}`;
+				// Checked before Search1API sees the URL: the crawler runs on the provider's servers, so an internal
+				// address (or a URL carrying a token) must not leave this machine at all.
+				assertNoSecretInUrl(new URL(normalized));
+				await assertPublicUrl(new URL(normalized));
 				if (k.s1Crawl && k.s1.length) {
 					try {
-						const url = /^https?:\/\//i.test(params.url) ? params.url : `https://${params.url}`;
-						page = { ...(await s1Crawl(url, k.s1, signal)), status: 200 };
+						page = { ...(await s1Crawl(normalized, k.s1, signal)), status: 200 };
 					} catch (e) {
 						if (signal?.aborted) throw e;
 						note = `\n(Search1API crawl failed: ${(e as Error).message}; fetched directly instead)`;
@@ -1055,6 +1143,9 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				if (!k.s1.length) throw new Error("No Search1API key. Add one in Settings > Web & DNS.");
 				if (!k.s1Screenshot) throw new Error("Screenshots are turned off in Settings > Web & DNS.");
 				const url = /^https?:\/\//i.test(params.url) ? params.url : `https://${params.url}`;
+				// Same check as web_fetch: the renderer is a third party, so internal URLs and tokens stay here.
+				assertNoSecretInUrl(new URL(url));
+				await assertPublicUrl(new URL(url));
 				const shot = await s1Screenshot(
 					url,
 					{
