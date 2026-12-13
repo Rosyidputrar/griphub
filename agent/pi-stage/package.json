@@ -1,0 +1,8 @@
+{
+  "name": "griphub-agent",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0"
+  }
+}
