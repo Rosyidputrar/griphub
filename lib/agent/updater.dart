@@ -137,6 +137,7 @@ class Updater extends ChangeNotifier {
   bool awaitingPermission = false;
 
   Timer? _poll;
+  Timer? _autoCheckTimer;
 
   /// Loads the saved state and picks up a download started before the app was closed.
   /// Returns the version just installed, if this launch is the first after an update.
@@ -168,6 +169,12 @@ class Updater extends ChangeNotifier {
       supported = false;
     }
     if (!supported) return null;
+
+    // App left open for days: keep the promise of a check every few hours, not only at a cold start (FUNC-C-08).
+    _autoCheckTimer?.cancel();
+    _autoCheckTimer = Timer.periodic(_autoInterval, (_) {
+      if (dueForAutoCheck && !download.active) check();
+    });
 
     String? justUpdated;
     await _refreshDownload();
@@ -296,6 +303,9 @@ class Updater extends ChangeNotifier {
       final info = await _channel.invokeMapMethod<String, dynamic>('info');
       if (info?['canInstall'] == true && phase == UpdatePhase.ready) await install();
     }
+    // Back after hours in the background is the best moment to look for a release (FUNC-C-08). Never while a download
+    // is under way: that one already has its release.
+    if (dueForAutoCheck && !download.active) await check();
   }
 
   Future<void> skip(String version) async {
@@ -348,6 +358,7 @@ class Updater extends ChangeNotifier {
   @override
   void dispose() {
     _poll?.cancel();
+    _autoCheckTimer?.cancel();
     readyToInstall.close();
     super.dispose();
   }

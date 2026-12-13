@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:simple_icons/simple_icons.dart';
@@ -509,6 +510,7 @@ builder: (context, scroll) => Column(
                         : tr('{n} open without asking').replaceAll('{n}', '${look.trustedDomains.length}'),
                     onTap: () => _open(const TrustedDomainsScreen()),
                   ),
+                  const _NotificationRow(),
                   SettingsRow(
                     icon: LucideIcons.fingerprint,
                     color: const Color(0xFFE11D48),
@@ -669,6 +671,85 @@ extension on _SettingsHubState {
       trailing: attention ? Pill(tr('New'), color: p.accent, dot: true) : null,
       onTap: () =>
           showUpdateSheet(context, agent, check: u.phase == UpdatePhase.idle || u.phase == UpdatePhase.upToDate),
+    );
+  }
+}
+
+/// Settings row with the notification permission state (FUNC-C-06). Tap opens Android's page for this app's
+/// notifications, which is the only way back after the permission was declined.
+class _NotificationRow extends StatefulWidget {
+  const _NotificationRow();
+
+  @override
+  State<_NotificationRow> createState() => _NotificationRowState();
+}
+
+class _NotificationRowState extends State<_NotificationRow> with WidgetsBindingObserver {
+  static const _channel = MethodChannel('griphub/agent');
+
+  bool? _enabled;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    bool? enabled;
+    try {
+      enabled = await _channel.invokeMethod<bool>('notificationsEnabled');
+    } on MissingPluginException {
+      enabled = null;
+    } on PlatformException {
+      enabled = null;
+    }
+    if (mounted) setState(() => _enabled = enabled);
+  }
+
+  Future<void> _open() async {
+    try {
+      await _channel.invokeMethod('notificationSettings');
+    } on MissingPluginException {
+      // A build without the phone side: nothing to open.
+    } on PlatformException {
+      // Android refused the intent; the status row still says what it knows.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final enabled = _enabled;
+    return SettingsRow(
+      icon: LucideIcons.bell,
+      color: const Color(0xFFF59E0B),
+      title: tr('Notifications'),
+      subtitle: switch (enabled) {
+        true => tr('Allowed: approvals, finished chats, tasks and updates'),
+        false => tr('Off: tap to allow them in Android settings'),
+        null => tr('Approvals, finished chats, tasks and updates'),
+      },
+      trailing: enabled == null
+          ? null
+          : Pill(
+              tr(enabled ? 'Allowed' : 'Off'),
+              color: enabled ? p.success : p.warning,
+              dot: true,
+            ),
+      onTap: _open,
     );
   }
 }

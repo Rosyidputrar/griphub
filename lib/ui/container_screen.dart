@@ -62,7 +62,17 @@ class _ContainerScreenState extends State<ContainerScreen> {
     if (!widget.agent.remote.active) it.refreshContainer().catchError((_) => it.container!);
   }
 
+  /// Changing the container while the agent, a subagent or a background job is using it would pull the shell out from
+  /// under the work (FUNC-B-08).
+  bool get _blocked => widget.agent.working || widget.agent.features.jobsRunning > 0;
+
+  String get _blockedMessage => tr('The agent is working. Stop it before changing the container.');
+
   Future<void> _install() async {
+    if (_blocked) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_blockedMessage)));
+      return;
+    }
     final d = _distros.firstWhere((x) => x.id == choice);
     final ok = await runWithLog<bool>(
       context,
@@ -88,6 +98,10 @@ class _ContainerScreenState extends State<ContainerScreen> {
   }
 
   Future<void> _remove() async {
+    if (_blocked) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_blockedMessage)));
+      return;
+    }
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -104,8 +118,12 @@ class _ContainerScreenState extends State<ContainerScreen> {
       ),
     );
     if (yes != true) return;
-    await it.removeContainer();
-    await widget.agent.refreshState();
+    try {
+      await it.removeContainer();
+      await widget.agent.refreshState();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    }
   }
 
   @override
@@ -187,8 +205,12 @@ class _ContainerScreenState extends State<ContainerScreen> {
                       PrimaryButton(
                         label: tr('Install {name}').replaceAll('{name}', _distros.firstWhere((x) => x.id == choice).name),
                         icon: LucideIcons.download,
-                        onPressed: _install,
+                        onPressed: _blocked ? null : _install,
                       ),
+                      if (_blocked) ...[
+                        const SizedBox(height: 10),
+                        Text(_blockedMessage, textAlign: TextAlign.center, style: text.bodySmall),
+                      ],
                       const SizedBox(height: 10),
                       Text(
                         tr(
@@ -242,9 +264,9 @@ class _ContainerScreenState extends State<ContainerScreen> {
                             icon: LucideIcons.trash2,
                             color: p.danger,
                             title: tr('Remove container'),
-                            subtitle: tr('Frees the space; workspace files stay'),
+                            subtitle: _blocked ? _blockedMessage : tr('Frees the space; workspace files stay'),
                             destructive: true,
-                            onTap: widget.agent.busy ? null : _remove,
+                            onTap: _blocked ? null : _remove,
                           ),
                         ],
                       ),
@@ -278,10 +300,12 @@ class _DistroCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(distro.name, style: text.titleSmall),
-                    const SizedBox(width: 8),
                     Text(
                       distro.size,
                       style: TextStyle(fontFamily: mono, fontSize: 11, color: p.faint),

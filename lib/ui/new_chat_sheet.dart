@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_controller.dart';
 import '../agent/agent_fs.dart';
+import '../agent/integrations.dart' show ProjectInfo;
 import 'i18n.dart';
 import 'errors.dart';
 import 'folder_picker.dart';
@@ -40,6 +41,38 @@ class _NewChatSheetState extends State<_NewChatSheet> with BusyActions {
   late final String workspace = widget.agent.info['workspace'] as String? ?? '';
   late final name = TextEditingController(text: _suggestName());
   String? error;
+
+  /// Folders outside the workspace that a coding chat was opened in, newest first (FUNC-B-07). They never appear in
+  /// `integrations.projects`, which lists the workspace only.
+  List<ProjectInfo> _external = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadExternal();
+  }
+
+  Future<void> _loadExternal() async {
+    try {
+      final sessions = await widget.agent.listSessions();
+      if (!mounted) return;
+      final seen = <String>{};
+      final out = <ProjectInfo>[];
+      for (final s in sessions) {
+        final dir = s.cwd.trim();
+        if (dir.isEmpty || s.isChat) continue;
+        // The workspace root, the plain-chat folder and anything inside the workspace are not external.
+        if (dir == workspace || dir == '$workspace/') continue;
+        if (workspace.isNotEmpty && dir.startsWith('$workspace/')) continue;
+        if (dir.endsWith('/$chatFolderName') || dir == chatFolderName) continue;
+        if (!seen.add(dir)) continue;
+        out.add(ProjectInfo({'name': folderName(dir), 'path': dir, 'git': false}));
+      }
+      setState(() => _external = out);
+    } catch (_) {
+      // Offline or an older host: the workspace projects still show.
+    }
+  }
 
   @override
   void dispose() {
@@ -102,7 +135,11 @@ class _NewChatSheetState extends State<_NewChatSheet> with BusyActions {
   Widget build(BuildContext context) {
     final p = context.palette;
     final text = Theme.of(context).textTheme;
-    final recent = widget.agent.integrations.projects.take(4).toList();
+    final seen = <String>{};
+    final recent = <ProjectInfo>[
+      for (final pr in [..._external, ...widget.agent.integrations.projects])
+        if (seen.add(pr.path)) pr,
+    ].take(6).toList();
     // Not closed while a chat is being started: the chat would then appear behind the user's back.
     return PopScope(
       canPop: !busy(),

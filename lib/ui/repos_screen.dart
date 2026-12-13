@@ -269,8 +269,8 @@ class _RepoActionsSheetState extends State<RepoActionsSheet> {
     final s = await showSheet<GitStatus>(
       context: context,
       isScrollControlled: true,
-      // Already fetched when this sheet opened.
-      builder: (_) => BranchSheet(features: widget.features, dir: widget.dir, fetch: _status == null),
+      // BranchSheet fetches the remote itself, so the list matches GitHub.
+      builder: (_) => BranchSheet(features: widget.features, dir: widget.dir),
     );
     if (s != null && mounted) setState(() => _status = s);
   }

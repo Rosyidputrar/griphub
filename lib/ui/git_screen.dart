@@ -216,6 +216,16 @@ builder: (context, scroll) =>
     );
   }
 
+  /// The latest commit's GitHub Actions runs, live (FUNC-B-05): the host's `ci_watch`, shown in [CiPanel].
+  Future<void> _watchCi() async {
+    await runWithLog<void>(
+      context,
+      title: tr('GitHub Actions'),
+      task: (log, ci) => widget.agent.integrations.watchCi(_status?.root ?? widget.agent.cwd, onLine: log, onCi: ci),
+      openUrl: widget.agent.client.openUrl,
+    );
+  }
+
   Future<void> _createPr() async {
     final url = await showSheet<String>(
       context: context,
@@ -265,7 +275,15 @@ builder: (context, scroll) => _IssueSheet(
     return Scaffold(
       appBar: AppBar(
         title: Text(tr('Git')),
-        actions: [IconButton(tooltip: tr('Refresh'), icon: const Icon(LucideIcons.refreshCw), onPressed: _refresh)],
+        actions: [
+          if (_github)
+            IconButton(
+              tooltip: tr('GitHub Actions'),
+              icon: const Icon(LucideIcons.playCircle),
+              onPressed: _watchCi,
+            ),
+          IconButton(tooltip: tr('Refresh'), icon: const Icon(LucideIcons.refreshCw), onPressed: _refresh),
+        ],
       ),
       body: s == null
           ? const Center(child: BusySpinner.page())
@@ -716,7 +734,14 @@ builder: (context, scroll) => _IssueSheet(
                 children: [
                   Icon(SimpleIcons.github, size: 14, color: p.muted),
                   const SizedBox(width: 6),
-                  Text(_repo!, style: text.bodySmall?.copyWith(fontFamily: mono)),
+                  Expanded(
+                    child: Text(
+                      _repo!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(fontFamily: mono),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -825,13 +850,12 @@ class _SmallButton extends StatelessWidget {
 
 /// Lists local and remote branches; pops with the new status after a checkout.
 ///
-/// [dir] is the repository (the open chat's folder when null). With [fetch], origin is fetched first so
-/// branches pushed to GitHub since the clone are listed; offline, the branches already known are shown.
+/// [dir] is the repository (the open chat's folder when null). Origin is fetched first so branches pushed to GitHub
+/// since the clone are listed; offline, the branches already known are shown.
 class BranchSheet extends StatefulWidget {
-  const BranchSheet({super.key, required this.features, this.dir, this.fetch = false});
+  const BranchSheet({super.key, required this.features, this.dir});
   final Features features;
   final String? dir;
-  final bool fetch;
 
   @override
   State<BranchSheet> createState() => _BranchSheetState();
@@ -850,15 +874,13 @@ class _BranchSheetState extends State<BranchSheet> {
   }
 
   Future<void> _load() async {
-    if (widget.fetch) {
-      try {
-        await widget.features.gitFetch(dir: widget.dir);
-      } catch (_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(tr("Couldn't reach the remote; showing the branches on this phone."))),
-          );
-        }
+    try {
+      await widget.features.gitFetch(dir: widget.dir);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr("Couldn't reach the remote; showing the branches on this phone."))),
+        );
       }
     }
     try {
