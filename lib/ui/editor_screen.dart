@@ -102,6 +102,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   /// with this first.
   List<int>? _diskBytes;
 
+  /// The modification time of those bytes, given to the next write so the file system itself refuses the save if the
+  /// agent wrote the file between the check above and the write (the comparison alone is a TOCTOU window).
+  DateTime? _diskModified;
+
   String get _name => widget.path.split('/').last;
   String get _ext => _name.contains('.') ? _name.split('.').last.toLowerCase() : '';
   bool get _previewable => const {'html', 'htm', 'svg'}.contains(_ext);
@@ -184,6 +188,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       if (!mounted) return;
       _size = stat.exists ? stat.size : bytes.length;
       _diskBytes = bytes;
+      _diskModified = stat.exists ? stat.modified : null;
       final head = bytes.length > 8192 ? bytes.sublist(0, 8192) : bytes;
       if (head.contains(0)) {
         setState(() {
@@ -280,8 +285,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       final text = _controller.text;
       final body = utf8.encode(_crlf ? text.replaceAll('\n', '\r\n') : text);
       final bytes = _bom ? <int>[0xEF, 0xBB, 0xBF, ...body] : body;
-      await _fs.write(widget.path, Uint8List.fromList(bytes));
+      final stat = await _write(Uint8List.fromList(bytes), overwrite: changed);
+      if (stat == null) return false;
       _diskBytes = bytes;
+      _diskModified = stat.modified;
       _saved = text;
       if (!mounted) return true;
       setState(() {
@@ -297,6 +304,30 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
       return false;
+    }
+  }
+
+  /// Writes [bytes] only while the file is still the one that was read. [overwrite] is set once the user chose to
+  /// replace the agent's changes. If the file changes between [_changedOnDisk] and this write, the file system refuses
+  /// it ([FsConflictException]) and the user is asked again instead of the agent's write being lost silently.
+  Future<FsStat?> _write(Uint8List bytes, {required bool overwrite}) async {
+    if (overwrite) return _fs.write(widget.path, bytes);
+    try {
+      return await _fs.write(widget.path, bytes, expectModified: _diskModified);
+    } on FsConflictException {
+      if (!mounted) return null;
+      // Deleted (or moved away) rather than changed: saving recreates it, as it always has (the edits are what the
+      // user asked to keep). A file that is still there but changed asks instead of replacing the agent's write.
+      if (!await _fs.exists(widget.path)) return _fs.write(widget.path, bytes);
+      setState(() => _saving = false);
+      final choice = await _confirmOverwrite();
+      if (choice == 'reload') {
+        await _reload();
+        return null;
+      }
+      if (choice != 'overwrite' || !mounted) return null;
+      setState(() => _saving = true);
+      return _fs.write(widget.path, bytes);
     }
   }
 

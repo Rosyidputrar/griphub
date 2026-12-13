@@ -90,6 +90,7 @@ class AgentClient {
   var _lastSeq = 0;
   String? _epoch;
   Future<void>? _loop;
+  Future<void>? _starting;
   Completer<void>? _wake;
 
   /// Every record the host writes that is not a command response.
@@ -102,17 +103,33 @@ class AgentClient {
 
   /// Starts the host, or connects to it, and waits until it is ready. Throws if that does not work; whether to try
   /// again is the caller's decision. Once it has worked, a server link that drops is reconnected by the client itself.
-  Future<void> start() async {
+  Future<void> start() {
+    // One start at a time: a second "Try again" while the first is still booting must join it, not replace `_ready`
+    // (the host sends `ready` once) and leave the other caller waiting for a record that will never come.
+    final running = _starting;
+    if (running != null) return running;
+    final done = _start();
+    _starting = done;
+    done.whenComplete(() {
+      if (identical(_starting, done)) _starting = null;
+    }).ignore();
+    return done;
+  }
+
+  Future<void> _start() async {
     _wantConnected = true;
     _kicked = false;
     if (!isRemote) {
       _setConnection(Connection.local);
+      // A host left running by an earlier boot that failed after it said `ready` will not say it again. Stop it first
+      // so this start gets a fresh one; otherwise this call waits out the whole timeout and "Try again" never recovers.
+      await _stopIfRunning();
       _ready = Completer<void>();
       paths = await backend.start();
       // The real files directory (it differs from /data/data under a work profile or a second user).
       final home = paths['home'];
       if (home != null) Drafts.root = File(home).parent.path;
-      return _ready!.future.timeout(const Duration(seconds: 60));
+      return _ready!.future.timeout(readyTimeout);
     }
     _setConnection(const Connection(LinkState.connecting));
     try {
@@ -125,6 +142,19 @@ class AgentClient {
     _setConnection(const Connection(LinkState.connected));
   }
 
+  /// Stops the host if it is still up, and waits until it is gone: a new one cannot start (and would never send
+  /// `ready`) while the old process still counts as running.
+  Future<void> _stopIfRunning() async {
+    if (!await backend.isRunning()) return;
+    await backend.stop();
+    for (var i = 0; i < 100 && await backend.isRunning(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    // The exit event can arrive on the next turn, after the next start has put its `ready` in place; let it land here,
+    // where it only settles the old (already finished) completer.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+
   Future<void> stop() async {
     _wantConnected = false;
     _wake?.complete();
@@ -134,9 +164,7 @@ class AgentClient {
 
   Future<void> restart() async {
     await stop();
-    while (await backend.isRunning()) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
+    await _stopIfRunning();
     await start();
   }
 
