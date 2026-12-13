@@ -146,6 +146,15 @@ void fsContract(
         expect(await fs.read(p('big.bin')), data);
       });
 
+      test('readHead returns only the first bytes, not the whole file', () async {
+        final data = Uint8List.fromList([for (var i = 0; i < 5000; i++) (i * 13) & 0xff]);
+        await fs.write(p('head.bin'), data);
+        expect(await fs.readHead(p('head.bin'), 64), data.sublist(0, 64));
+        expect(await fs.readHead(p('head.bin'), 10000), data, reason: 'a shorter file is returned whole');
+        expect(await fs.readHead(p('head.bin'), 0), isEmpty);
+        expect(fs.maxReadBytes, greaterThan(0));
+      });
+
       test('reading a missing file fails', () async {
         await expectLater(fs.read(p('nope')), throwsA(anything));
         await expectLater(fs.readString(p('nope')), throwsA(anything));

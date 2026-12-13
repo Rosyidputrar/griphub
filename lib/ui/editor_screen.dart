@@ -51,6 +51,9 @@ import 'theme.dart';
 /// Files bigger than this open read-only: the editor keeps every line in memory and re-highlights on edits.
 const _maxEditableBytes = 1536 * 1024;
 
+/// How much of a file too large to edit is read for the read-only view (never the whole file).
+const _headBytes = 16 * 1024;
+
 /// A full code editor for one project file, so small fixes don't need a round trip through the agent.
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, required this.agent, required this.path, this.line});
@@ -72,6 +75,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   bool _loading = true;
   bool _binary = false;
+
+  /// The bytes are not valid UTF-8: shown read-only, never written back (that would replace them with U+FFFD).
+  bool _invalidUtf8 = false;
   bool _readOnly = false;
   bool _dirty = false;
   bool _saving = false;
@@ -79,6 +85,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   bool _canRedo = false;
   String? _error;
   String _saved = '';
+
+  /// The file started with a UTF-8 BOM; saving puts it back.
+  bool _bom = false;
 
   /// The file used CRLF line endings. The editor normalizes to LF, so the
   /// comparison baseline is normalized too — otherwise every CRLF file
@@ -158,10 +167,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Future<void> _load() async {
+    _binary = false;
+    _invalidUtf8 = false;
+    _bom = false;
+    _readOnly = false;
+    _error = null;
     try {
-      final bytes = await _fs.read(widget.path);
+      // Find out how big it is before reading: a huge file must never be loaded whole.
+      final stat = await _fs.stat(widget.path);
       if (!mounted) return;
-      _size = bytes.length;
+      if (stat.exists && stat.size > _fs.maxReadBytes) {
+        throw AgentError('$_name is too large to open (${_formatSize(stat.size)}).', code: 'too_large');
+      }
+      final tooLarge = stat.exists && stat.size > _maxEditableBytes;
+      final bytes = tooLarge ? await _fs.readHead(widget.path, _headBytes) : await _fs.read(widget.path);
+      if (!mounted) return;
+      _size = stat.exists ? stat.size : bytes.length;
       _diskBytes = bytes;
       final head = bytes.length > 8192 ? bytes.sublist(0, 8192) : bytes;
       if (head.contains(0)) {
@@ -171,8 +192,19 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         });
         return;
       }
-      _readOnly = bytes.length > _maxEditableBytes;
-      final text = utf8.decode(bytes, allowMalformed: true);
+      _readOnly = tooLarge;
+      final String text;
+      if (!tooLarge && !isValidUtf8(bytes)) {
+        // Not UTF-8: show what can be read, but a save would rewrite it lossily. Read-only, no BOM handling.
+        _invalidUtf8 = true;
+        _readOnly = true;
+        text = decodeLenient(bytes);
+      } else {
+        // The head of a too-large file may end mid-character; it is read-only either way.
+        text = tooLarge ? decodeLenient(bytes) : utf8.decode(bytes);
+      }
+      // Dart's UTF-8 decoder drops a leading BOM, so remember it from the bytes and put it back on save.
+      _bom = bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
       _crlf = text.contains('\r\n');
       // Match the editor's own normalization (it splits on \n after
       // collapsing \r\n and \r), or the file is dirty before any edit.
@@ -246,7 +278,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     setState(() => _saving = true);
     try {
       final text = _controller.text;
-      final bytes = utf8.encode(_crlf ? text.replaceAll('\n', '\r\n') : text);
+      final body = utf8.encode(_crlf ? text.replaceAll('\n', '\r\n') : text);
+      final bytes = _bom ? <int>[0xEF, 0xBB, 0xBF, ...body] : body;
       await _fs.write(widget.path, Uint8List.fromList(bytes));
       _diskBytes = bytes;
       _saved = text;
@@ -530,7 +563,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    tr('Large file ({size}), opened read-only.').replaceAll('{size}', _formatSize(_size)),
+                    _invalidUtf8
+                        ? tr('Not UTF-8 text; opened read-only, saving is disabled.')
+                        : tr('Large file ({size}), opened read-only.').replaceAll('{size}', _formatSize(_size)),
                     style: t.bodySmall?.copyWith(color: p.muted),
                   ),
                 ),
