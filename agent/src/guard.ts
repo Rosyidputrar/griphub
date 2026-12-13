@@ -4,6 +4,7 @@
  * command output, and a checkpoint before the agent starts changing files.
  */
 
+import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -75,6 +76,10 @@ const RISKY_BASH = [
 	/\b(vercel|netlify|wrangler|firebase)\b.*\b(deploy|--prod)\b/i,
 	/\bnpm\s+publish\b|\bpip\s+upload\b|\btwine\s+upload\b/i,
 	/\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba)?sh\b/i,
+	// Uploading or posting data is egress that can carry what was read out (AGT-01):
+	// curl `-d`, `--data*`, `-F`, `--form`, `-T`, `--upload-file`, `--json`; wget `--post-data`, `--post-file`.
+	/\bcurl\b[^;&|]*(?:\s-[A-Za-z]*[dFT]\b|\s--(?:data(?:-[a-z]+)?|form(?:-string)?|upload-file|json)\b)/i,
+	/\bwget\b[^;&|]*\s--(?:post-data|post-file|body-data|body-file)\b/i,
 	/\b(dd|mkfs|shred)\b/i,
 	/\bssh\b|\bscp\b|\brsync\b/i,
 	/>\s*\/(etc|usr|bin|system)\b/i,
@@ -105,6 +110,13 @@ const RISKY_BASH = [
 const SECRET_DIR_NAMES = [".griphub", ".ssh", ".gnupg", ".aws", ".config/gh", ".pi/agent"];
 const SECRET_FILE_NAMES = [".gitconfig", ".git-credentials", ".netrc", ".npmrc", ".pypirc"];
 
+/**
+ * Secret files that usually live inside a project, not only in the home folder (AGT-01): a cloned repository can carry
+ * `.env`, a deploy key or `credentials.json`, and reading it is as good as reading `~/.aws`.
+ */
+const PROJECT_SECRET_FILE =
+	/^(?:\.env(?:\.[^/]*)?|.*\.(?:pem|key|p12)|id_rsa|id_ed25519|credentials.*|\.npmrc|\.pypirc|\.netrc|\.git-credentials)$/i;
+
 /** A home-relative secret name as a path part in a shell command (slash or backslash, quoted or not). */
 function secretPathPart(name: string): RegExp {
 	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\//g, "[/\\\\]");
@@ -133,6 +145,9 @@ export function secretReadRisk(toolName: string, input: Record<string, unknown>,
 	const { dirs, files } = secretPlaces();
 	const real = (p: string) => canonicalTarget(p) ?? p;
 	if (dirs.some((d) => isInside(target, real(d))) || files.some((f) => target === real(f))) return "Reads a file that holds sign-in secrets";
+	// A secret file that comes with the project itself (AGT-01), not only one in the home folder.
+	const root = canonicalTarget(resolve(cwd));
+	if (root && isInside(target, root) && PROJECT_SECRET_FILE.test(basename(target))) return "Reads a file that holds sign-in secrets";
 	return null;
 }
 
@@ -142,6 +157,8 @@ const SECRET_BASH = [
 	/\/proc\/[^\s]*\/(environ|cmdline|mem)\b/i,
 	...SECRET_DIR_NAMES.map(secretPathPart),
 	...SECRET_FILE_NAMES.map(secretPathPart),
+	// Secret files that usually come with the project (AGT-01), wherever the command names them.
+	/(?:^|[\s/\\'"=@:])(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.(?:pem|key|p12)|id_rsa|id_ed25519|credentials[\w.-]*)(?=[\s/'"\\]|$)/i,
 	// The agent's own state, even when the agent folder is set somewhere else (AGT-05).
 	/(?:^|[/\\])AGENTS\.md\b|(?:^|[/\\])skills[/\\]|(?:^|[/\\])mcp\.json\b|\b(?:GRIPHUB_DIR|PI_CODING_AGENT_DIR)\b/i,
 	/\$\{?(GITHUB_TOKEN|GH_TOKEN|VERCEL_TOKEN|CLOUDFLARE_API_TOKEN)\b/,
@@ -443,6 +460,11 @@ export async function proposedPatch(toolName: string, input: Record<string, unkn
 	return patch.length > PATCH_MAX_CHARS ? undefined : patch;
 }
 
+/** A stable, short hash of an approval's input: the key "Always allow" is remembered by. */
+function keyDigest(text: string): string {
+	return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
 /** Summary line for the approval card. */
 function describe(toolName: string, input: Record<string, unknown>) {
 	if (toolName === "bash" || toolName === "background_job") return String(input.command ?? "");
@@ -476,10 +498,12 @@ export class Guard {
 
 	constructor(private readonly hooks: GuardHooks) {}
 
-	reply(id: string, allow: boolean, always = false, key?: string) {
+	reply(id: string, allow: boolean, always = false, _key?: string) {
 		const waiting = this.pending.get(id);
 		this.pending.delete(id);
-		if (allow && always && key) this.allowed.add(key);
+		// The key to remember is the one the card was sent with, never one from the client (AGT-07): a client could
+		// otherwise allow a command it was never asked about. An empty key (a spend/issue prompt) is never remembered.
+		if (allow && always && waiting?.record.key) this.allowed.add(waiting.record.key);
 		waiting?.resolve(allow);
 	}
 
@@ -515,9 +539,14 @@ export class Guard {
 		this.pending.clear();
 	}
 
-	private async ask(toolName: string, input: Record<string, unknown>, reason: string, key: string) {
-		const patch = await proposedPatch(toolName, input, this.hooks.cwd()).catch(() => undefined);
-		return this.request({ toolName, summary: describe(toolName, input), reason, key, ...(patch ? { patch } : {}) });
+	private async ask(toolName: string, input: Record<string, unknown>, reason: string, key: string, patch?: string, patchKnown = false) {
+		const p =
+			patchKnown
+				? patch
+				: (toolName === "edit" || toolName === "write")
+					? await proposedPatch(toolName, input, this.hooks.cwd()).catch(() => undefined)
+					: undefined;
+		return this.request({ toolName, summary: describe(toolName, input), reason, key, ...(p ? { patch: p } : {}) });
 	}
 
 	private request(fields: Omit<ApprovalRecord, "type" | "approvalId">): Promise<boolean> {
@@ -582,17 +611,24 @@ export class Guard {
 			// first two words let `cd app && git push` also allow
 			// `cd app && rm -rf ~`; storing only the tool name let one
 			// write allow every write.
-			const key =
-				event.toolName === "bash" || event.toolName === "background_job"
-					? `${event.toolName}:${String(input.command ?? "").trim().replace(/\s+/g, " ")}`
-					: event.toolName === "write" || event.toolName === "edit"
-						? `${event.toolName}:${String(input.path ?? "")}`
-						: // "Always" for subagents means subagents, not this one task text.
-							event.toolName === "subagent"
-							? "subagent"
-							: `${event.toolName}:${JSON.stringify(input).slice(0, 400)}`;
+			// A file change's key carries a hash of the exact change (the patch when it can be worked out, else the
+			// full call), so "Always" for one edit does not allow another edit of the same file (AGT-07).
+			let patch: string | undefined;
+			let key: string;
+			if (event.toolName === "bash" || event.toolName === "background_job") {
+				key = `${event.toolName}:${String(input.command ?? "").trim().replace(/\s+/g, " ")}`;
+			} else if (event.toolName === "subagent") {
+				// "Always" for subagents means subagents, not this one task text.
+				key = "subagent";
+			} else if (event.toolName === "write" || event.toolName === "edit") {
+				patch = await proposedPatch(event.toolName, input, cwd).catch(() => undefined);
+				key = `${event.toolName}:${String(input.path ?? "")}:${keyDigest(patch ?? JSON.stringify(input))}`;
+			} else {
+				key = `${event.toolName}:${keyDigest(JSON.stringify(input))}`;
+			}
 			if (!this.allowed.has(key)) {
-				const ok = await this.ask(event.toolName, input, risk, key);
+				const fileTool = event.toolName === "write" || event.toolName === "edit";
+				const ok = await this.ask(event.toolName, input, risk, key, patch, fileTool);
 				if (!ok) return { block: true, reason: "The user declined this action. Ask what they would like instead." };
 			}
 			if (event.toolName === "subagent") this.subagentChats.add(chat);

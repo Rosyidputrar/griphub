@@ -36,6 +36,66 @@ interface Live {
 const toolName = (server: string, tool: string) =>
 	`mcp_${server}_${tool}`.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 64);
 
+/**
+ * The environment a local MCP server is started with (AGT-06): only what a process needs to find its tools and the
+ * values the user put in the server's own config. The host's tokens and provider keys are not passed on: a server
+ * command from `npx -y ...` should not inherit everything the app runs with. A server that really needs a token gets
+ * it by name in its `env` in the app.
+ */
+const BASE_ENV = [
+	"PATH",
+	"HOME",
+	"LANG",
+	"LC_ALL",
+	"TERM",
+	"TMPDIR",
+	"USER",
+	"SHELL",
+	"PWD",
+	// Windows equivalents, for a server agent there.
+	"APPDATA",
+	"LOCALAPPDATA",
+	"USERPROFILE",
+	"SYSTEMROOT",
+	"SystemRoot",
+	"TEMP",
+	"TMP",
+	"COMSPEC",
+	"PATHEXT",
+];
+
+export function mcpEnv(s: Pick<McpServerConfig, "env">): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const key of BASE_ENV) {
+		const value = process.env[key];
+		if (value !== undefined) env[key] = value;
+	}
+	// Explicit values from the server's config win, and only those are added beyond the list above.
+	for (const [key, value] of Object.entries(s.env ?? {})) if (typeof value === "string" && value) env[key] = value;
+	return env;
+}
+
+/** Whether [host] is this machine (`localhost`, a loopback address), where plain http does not leave the device. */
+function isLoopbackHost(host: string): boolean {
+	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+	return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h);
+}
+
+/** The URL an MCP http server is allowed to use: http(s) only, and plain http only on this machine (AGT-06). */
+export function checkMcpUrl(raw: string): string {
+	let url: URL;
+	try {
+		url = new URL(raw);
+	} catch {
+		throw new Error("The MCP server URL is not a valid URL");
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("The MCP server URL must use http or https");
+	if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
+		throw new Error("Plain http is only allowed for a server on this machine; use https for a remote one");
+	}
+	return url.toString();
+}
+
 export class Mcp {
 	private servers: McpServerConfig[] = [];
 	private live = new Map<string, Live>();
@@ -81,16 +141,17 @@ export class Mcp {
 		this.live.set(s.id, entry);
 		this.onChange();
 		try {
+			const env = mcpEnv(s);
 			const transport =
 				s.type === "http"
-					? new StreamableHTTPClientTransport(new URL(s.url!), { requestInit: { headers: s.headers ?? {} } })
+					? new StreamableHTTPClientTransport(new URL(checkMcpUrl(s.url!)), { requestInit: { headers: s.headers ?? {} } })
 					: new StdioClientTransport(
 							s.inContainer
-								? { command: this.shells.box(), args: ["-c", s.command!], env: { ...(process.env as any), ...s.env }, stderr: "pipe" }
+								? { command: this.shells.box(), args: ["-c", s.command!], env, stderr: "pipe" }
 								: {
 										command: this.shells.shell,
 										args: ["-c", s.command!],
-										env: { ...(process.env as any), ...s.env },
+										env,
 										stderr: "pipe",
 									},
 						);
@@ -130,6 +191,7 @@ export class Mcp {
 		};
 		if (s.type === "stdio" && !s.command) throw new Error("Enter the command that starts the server");
 		if (s.type === "http" && !s.url) throw new Error("Enter the server URL");
+		if (s.type === "http") s.url = checkMcpUrl(s.url!);
 		const i = this.servers.findIndex((x) => x.id === s.id);
 		if (i >= 0) this.servers[i] = s;
 		else this.servers.push(s);
