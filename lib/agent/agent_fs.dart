@@ -69,6 +69,12 @@ abstract class AgentFs {
 
   Future<Uint8List> read(String path);
 
+  /// The first [length] bytes of [path] (or fewer), without loading the rest: for showing a file too large to open whole.
+  Future<Uint8List> readHead(String path, int length);
+
+  /// The largest file [read] will load into memory. [readHead] still works above it.
+  int get maxReadBytes;
+
   /// UTF-8 text; throws if the bytes are not valid UTF-8.
   Future<String> readString(String path);
 
@@ -188,6 +194,22 @@ class LocalFs implements AgentFs {
   @override
   Future<Uint8List> read(String path) => File(path).readAsBytes();
 
+  /// Only the start of the file is opened, so a huge file is not loaded into memory.
+  @override
+  Future<Uint8List> readHead(String path, int length) async {
+    if (length <= 0) return Uint8List(0);
+    final file = await File(path).open();
+    try {
+      return await file.read(length);
+    } finally {
+      await file.close();
+    }
+  }
+
+  /// The phone's memory is the limit; the editor applies its own, much smaller, editable-size rule.
+  @override
+  int get maxReadBytes => 1 << 62;
+
   @override
   Future<String> readString(String path) => File(path).readAsString();
 
@@ -281,8 +303,19 @@ class LocalFs implements AgentFs {
   }
 }
 
-/// UTF-8 decoding that never throws, for showing files that may not be clean text.
+/// UTF-8 decoding that never throws, for showing files that may not be clean text. Never use this for bytes that may be
+/// written back: the replacement characters make the file lossy.
 String decodeLenient(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
+
+/// Whether [bytes] decode as UTF-8 without any replacement (strict). A UTF-8 BOM is fine: it decodes as U+FEFF.
+bool isValidUtf8(List<int> bytes) {
+  try {
+    utf8.decode(bytes);
+    return true;
+  } on FormatException {
+    return false;
+  }
+}
 
 /// The last segment of a `/` path, ignoring a trailing slash.
 String baseName(String path) {

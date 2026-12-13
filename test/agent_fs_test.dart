@@ -52,5 +52,12 @@ void main() {
       expect(decodeLenient([104, 105]), 'hi');
       expect(decodeLenient([104, 0xff, 105]), contains('h'));
     });
+
+    test('isValidUtf8 is strict, and a UTF-8 BOM still counts', () {
+      expect(isValidUtf8([104, 105]), isTrue);
+      expect(isValidUtf8([0xEF, 0xBB, 0xBF, 104, 105]), isTrue);
+      expect(isValidUtf8([0x63, 0x61, 0x66, 0xE9]), isFalse, reason: 'Latin-1 é is not UTF-8');
+      expect(isValidUtf8([0xFF, 0xFE, 0x00, 0x41]), isFalse, reason: 'UTF-16 is not UTF-8');
+    });
   });
 }

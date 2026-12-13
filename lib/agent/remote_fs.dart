@@ -86,6 +86,18 @@ class RemoteFs implements AgentFs {
     return out.takeBytes();
   }
 
+  /// One chunk at most: a file too large for [read] can still show its beginning.
+  @override
+  Future<Uint8List> readHead(String path, int length) async {
+    if (length <= 0) return Uint8List(0);
+    final r = (await _again(() => _call<Map>('fs_read', {'path': path, 'offset': 0, 'length': min(length, chunkSize)})))
+        .cast<String, dynamic>();
+    return base64Decode(r['data'] as String);
+  }
+
+  @override
+  int get maxReadBytes => maxRead;
+
   @override
   Future<String> readString(String path) async => utf8.decode(await read(path));
 
