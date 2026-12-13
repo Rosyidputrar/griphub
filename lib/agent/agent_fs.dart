@@ -4,6 +4,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
+import 'path_utils.dart';
+
+export 'path_utils.dart' show baseName, joinPath;
+
 /// What a path points at. Symbolic links are resolved: a link to a folder is [dir], a broken link is [missing].
 enum FsType { file, dir, missing }
 
@@ -435,12 +439,6 @@ bool isValidUtf8(List<int> bytes) {
   }
 }
 
-/// The last segment of a `/` path, ignoring a trailing slash.
-String baseName(String path) {
-  final trimmed = path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
-  return trimmed.substring(trimmed.lastIndexOf('/') + 1);
-}
-
 /// A name from a picker or a draft as a single path segment safe to join under a folder: the last segment of either
 /// separator, with control characters (NUL included) rejected. Null when nothing usable is left, or when it is `.` or
 /// `..`, so a target built from it can never leave the folder it is joined to.
@@ -461,18 +459,3 @@ String parentPath(String path) {
   if (i == 0) return '/';
   return trimmed.substring(0, i);
 }
-
-/// A name next to [path] that nothing uses yet: `a copy.txt`, then `a copy 2.txt`, ...
-Future<String> freeCopyPath(AgentFs fs, String path) async {
-  final name = baseName(path);
-  final dot = name.lastIndexOf('.');
-  final stem = dot > 0 ? name.substring(0, dot) : name;
-  final ext = dot > 0 ? name.substring(dot) : '';
-  final dir = parentPath(path);
-  for (var n = 1; ; n++) {
-    final candidate = joinPath(dir, '$stem copy${n > 1 ? ' $n' : ''}$ext');
-    if (!await fs.exists(candidate)) return candidate;
-  }
-}
-
-String joinPath(String dir, String name) => dir.endsWith('/') ? '$dir$name' : '$dir/$name';

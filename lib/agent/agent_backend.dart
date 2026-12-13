@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
+import 'platform_channels.dart';
 
 /// How to start the host somewhere other than this phone: the program and its arguments (normally `ssh ... griphub-attach`),
 /// and the environment to give it.
@@ -40,8 +40,8 @@ class PlatformBackend implements AgentBackend {
     _events.receiveBroadcastStream().listen((raw) => _controller.add((raw as Map).cast<String, dynamic>()));
   }
 
-  static const method = MethodChannel('griphub/agent');
-  static const _events = EventChannel('griphub/agent/events');
+  static const method = PlatformChannels.agent;
+  static const _events = PlatformChannels.events;
 
   final _controller = StreamController<Map<String, dynamic>>.broadcast();
 

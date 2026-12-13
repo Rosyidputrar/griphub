@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_controller.dart';
@@ -141,7 +140,6 @@ class CompanionScreen extends StatefulWidget {
 }
 
 class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingObserver {
-  static const _method = MethodChannel('griphub/agent');
   bool? _a11y;
 
   @override
@@ -163,12 +161,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
   }
 
   Future<void> _check() async {
-    bool on;
-    try {
-      on = await _method.invokeMethod<bool>('a11yStatus') ?? false;
-    } on MissingPluginException {
-      on = false;
-    }
+    final on = await widget.agent.client.a11yStatus();
     if (mounted) setState(() => _a11y = on);
   }
 
@@ -229,7 +222,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton(
-                    onPressed: () => _method.invokeMethod('a11yOpenSettings'),
+                    onPressed: () => widget.agent.client.openA11ySettings(),
                     child: Text(tr('Open accessibility settings')),
                   ),
                 ),
