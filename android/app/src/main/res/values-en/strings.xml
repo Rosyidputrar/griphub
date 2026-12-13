@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- English labels for the home-screen widgets and the screen companion's accessibility service. The default
+     values/ strings are Indonesian; this qualifier is what an English phone reads. -->
+<resources>
+    <string name="widget_description">Start a chat with pi or talk to it</string>
+    <string name="tile_label">New GripHub chat</string>
+    <string name="ask_griphub">Ask GripHub</string>
+    <string name="widget_ask_label">Quick Ask</string>
+    <string name="widget_ask_description">Ask GripHub in one tap</string>
+    <string name="widget_status_label">Agent Status</string>
+    <string name="widget_status_description">What the agent is working on, credits, and approvals waiting</string>
+    <string name="companion_a11y_label">GripHub Screen Companion</string>
+    <string name="companion_a11y_description">Reads text and element positions on screen only when you ask for guidance in GripHub\'s screen companion, so the highlight lands on the element meant. It never taps, swipes, or types for you, and never reads password fields. Turn it off here whenever you like.</string>
+</resources>

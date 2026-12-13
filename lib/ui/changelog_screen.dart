@@ -8,8 +8,10 @@ import 'i18n.dart';
 import 'kit.dart';
 import 'theme.dart';
 
-/// Where the changelog is in the APK (pubspec.yaml assets).
+/// Where the changelog is in the APK (pubspec.yaml assets). The English copy is an asset of its own; the app reads the
+/// one that matches its language, so an English screen does not show Indonesian text.
 const changelogAsset = 'CHANGELOG.md';
+const changelogAssetEn = 'CHANGELOG.en.md';
 
 /// Opens the changelog on the version [installed] (Updater.currentVersion).
 Future<void> openChangelog(BuildContext context, String installed) =>
@@ -54,7 +56,8 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
   Future<void> _load() async {
     setState(() => _error = null);
     try {
-      final text = await (widget.load ?? () => rootBundle.loadString(changelogAsset))();
+      final asset = Appearance.instance.language == 'id' ? changelogAsset : changelogAssetEn;
+      final text = await (widget.load ?? () => rootBundle.loadString(asset))();
       final versions = parseChangelog(text);
       if (!mounted) return;
       setState(() {

@@ -411,6 +411,10 @@ class AgentClient {
     serverHello = null;
     final stderrBefore = _stderr.length;
     paths = {...paths, ...await backend.start(remote)};
+    // The server link still runs from this phone's files (PlatformBackend.start returns them), and under a work
+    // profile or a second user that is not the default path.
+    final home = paths['home'];
+    if (home != null) Drafts.root = File(home).parent.path;
     try {
       await _ready!.future.timeout(readyTimeout);
       final hello = serverHello;

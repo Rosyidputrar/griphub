@@ -37,16 +37,36 @@ class Drafts {
   Map<String, Map<String, dynamic>> get _all {
     if (_drafts != null) return _drafts!;
     final drafts = <String, Map<String, dynamic>>{};
+    var corrupt = false;
     try {
       final raw = jsonDecode(_file.readAsStringSync()) as Map;
       raw.forEach((chat, value) {
         // Older drafts were plain strings.
         drafts[chat as String] = value is String ? {'text': value} : (value as Map).cast<String, dynamic>();
       });
-    } catch (_) {}
+    } catch (_) {
+      // A file that is there but cannot be read (a half-written one, a disk fault) is not the same as no drafts:
+      // keep it aside and leave the attachment copies alone instead of pruning everything it named. Even an empty
+      // file is a failed write here: drafts are saved as at least "{}", never as zero bytes.
+      try {
+        corrupt = _file.existsSync();
+      } catch (_) {}
+    }
     _drafts = drafts;
-    _prune();
+    if (corrupt) {
+      _quarantine();
+    } else {
+      _prune();
+    }
     return drafts;
+  }
+
+  /// Moves the unreadable file out of the way of the next save, so its bytes (and the names of its attachments) can
+  /// still be looked at later; the empty in-memory state never silently replaces it.
+  void _quarantine() {
+    try {
+      _file.renameSync('${_file.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}');
+    } catch (_) {}
   }
 
   String get(String? chat) => chat == null ? '' : _all[chat]?['text'] as String? ?? '';
@@ -141,10 +161,19 @@ class Drafts {
   Future<void> _writes = Future<void>.value();
 
   Future<void> _write(String text) async {
+    final target = _file;
+    final tmp = File('${target.path}.tmp');
     try {
-      await _file.writeAsString(text);
+      await target.parent.create(recursive: true);
+      // Write beside the real file and rename: a reader (or the next app start) sees the old drafts or the new ones,
+      // never a truncated file that parses as empty and makes _prune delete every attachment.
+      await tmp.writeAsString(text, flush: true);
+      await tmp.rename(target.path);
     } catch (_) {
-      // Storage unavailable: drafts stay in memory.
+      // Storage unavailable: drafts stay in memory (and a leftover .tmp is harmless).
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
     }
   }
 

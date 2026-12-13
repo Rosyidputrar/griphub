@@ -116,4 +116,23 @@ test("closing the chat drops the queue; the bubble shows what the user typed", a
 	assert.deepEqual(emitted.at(-1), []);
 });
 
+test("a re-queue that throws keeps the unsent message and the ones behind it", async () => {
+	const emitted = [];
+	const q = new PromptQueue((items) => emitted.push(items.map((i) => i.text)));
+	const s = fakeSession();
+	const ids = [await q.add(s, "a", "a"), await q.add(s, "b", "b"), await q.add(s, "c", "c")];
+	const realPrompt = s.prompt;
+	let failOnB = true;
+	s.prompt = async (t, o) => {
+		if (failOnB && t === "b" && o?.streamingBehavior === "followUp") {
+			failOnB = false;
+			throw new Error("queue refused it");
+		}
+		return realPrompt(t, o);
+	};
+	await assert.rejects(q.remove(s, ids[0]), /queue refused it/);
+	assert.deepEqual(q.list().map((i) => i.text), ["b", "c"], "nothing is lost from our side");
+	assert.deepEqual(emitted.at(-1), ["b", "c"], "the bubbles still show them");
+});
+
 test("cleanup", () => rmSync(out, { recursive: true, force: true }));

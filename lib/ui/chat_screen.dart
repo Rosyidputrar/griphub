@@ -300,6 +300,19 @@ class _ChatScreenState extends State<ChatScreen> {
   ({int start, String query})? get _mention =>
       agent.isChat || !input.selection.isCollapsed ? null : mentionAt(input.text, input.selection.baseOffset);
 
+  /// The error last shown for the @ list or slash commands, so a failing host does not fill the screen with the same
+  /// snackbar on every keystroke.
+  String? _suggestError;
+
+  void _showSuggestError(Object e) {
+    final message = friendlyError(e);
+    if (!mounted || _suggestError == message) return;
+    _suggestError = message;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   /// Asks the host for files matching the @ being typed, a moment after the typing stops; an answer for an older query
   /// is dropped. No @ at the cursor (or no project): no list.
   void _findMention() {
@@ -318,8 +331,10 @@ class _ChatScreenState extends State<ChatScreen> {
       List<String> files;
       try {
         files = await agent.features.findFiles(m.query);
-      } catch (_) {
+        _suggestError = null;
+      } catch (e) {
         files = const [];
+        _showSuggestError(e);
       }
       if (mounted && ask == _mentionAsk && mentionQuery == m.query) setState(() => mentionFiles = files);
     });
@@ -337,8 +352,11 @@ class _ChatScreenState extends State<ChatScreen> {
     slash = const [];
     try {
       final list = await agent.features.slashCommands();
+      _suggestError = null;
       if (mounted) setState(() => slash = list);
-    } catch (_) {}
+    } catch (e) {
+      _showSuggestError(e);
+    }
   }
 
   /// A message is on its way to the host: Send shows a spinner and a second tap does nothing, so the same text is
@@ -578,6 +596,9 @@ class _ChatScreenState extends State<ChatScreen> {
   /// scan_document); the text goes into the composer as context. The photo is deleted once read.
   Future<void> _scan(String path) async {
     final file = File(path);
+    // Only a photo that was actually read is deleted: a cancelled consent, a failed reading, or a dialog dismissed
+    // leaves the camera's file for another try.
+    var read = false;
     try {
       final result = await runWithProgress(context, tr('Reading the document…'), () async {
         try {
@@ -587,13 +608,15 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }).then((r) async {
         if (r == null) return null;
-        final (read, ask) = r;
-        if (ask == null || !mounted) return read;
+        final (answer, ask) = r;
+        if (ask == null || !mounted) return answer;
         // "Ask first": the paid reading waits for a yes, outside the progress dialog.
         if (!await _confirmVisionReading(ask) || !mounted) return null;
         return runWithProgress(context, tr('Reading the document…'), () => agent.scanDocument(file, consent: true));
       });
-      if (!mounted || result == null) return;
+      if (result == null) return;
+      read = true;
+      if (!mounted) return;
       final before = input.text.trim();
       final block = '${tr('Text of the scanned document:')}\n---\n${result.text.trim()}\n---\n\n';
       _prefill(before.isEmpty ? block : '$before\n\n$block');
@@ -610,9 +633,11 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
     } finally {
-      try {
-        if (file.existsSync()) file.deleteSync();
-      } catch (_) {}
+      if (read) {
+        try {
+          if (file.existsSync()) file.deleteSync();
+        } catch (_) {}
+      }
     }
   }
 

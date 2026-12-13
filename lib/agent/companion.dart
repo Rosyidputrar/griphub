@@ -31,6 +31,18 @@ class ScreenCompanion extends ChangeNotifier {
 
   StreamSubscription<Map<String, dynamic>>? _records;
 
+  /// Resets [looking] when a step's pointer never comes back (a dropped link, a host that forgot it), so the next step
+  /// is not refused for ever.
+  Timer? _lookingTimer;
+
+  void _stopLooking() {
+    _lookingTimer?.cancel();
+    _lookingTimer = null;
+    if (!looking) return;
+    looking = false;
+    notifyListeners();
+  }
+
   /// Whether a frame is a secure screen: Android renders FLAG_SECURE windows black. Dark and flat means unseen.
   static bool isSecureFrame(num mean, num deviation) => mean < 8 && deviation < 4;
 
@@ -86,6 +98,8 @@ class ScreenCompanion extends ChangeNotifier {
     if (!active || looking) return;
     looking = true;
     notifyListeners();
+    _lookingTimer?.cancel();
+    _lookingTimer = Timer(const Duration(seconds: 45), _stopLooking);
     try {
       await _method.invokeMethod('companionClearHighlight');
       final f = (await _method.invokeMethod<Map>('companionCapture'))?.cast<String, dynamic>();
@@ -114,8 +128,7 @@ class ScreenCompanion extends ChangeNotifier {
         if (tree.isNotEmpty) 'tree': tree,
       });
     } catch (_) {
-      looking = false;
-      notifyListeners();
+      _stopLooking();
       rethrow;
     }
   }
@@ -124,7 +137,8 @@ class ScreenCompanion extends ChangeNotifier {
     switch (r['type']) {
       // The step ended: point at its element over the other app, when it named one.
       case 'companion_pointer':
-        looking = false;
+        if (!active) return;
+        _stopLooking();
         final box = place((r['pointer'] as Map?)?.cast<String, dynamic>(), frame: _frame, nodes: _nodes);
         if (box != null) {
           unawaited(_method.invokeMethod('companionHighlight', {'x': box.x, 'y': box.y, 'w': box.w, 'h': box.h}));
@@ -138,13 +152,16 @@ class ScreenCompanion extends ChangeNotifier {
         if (active) unawaited(_endOnPhone());
       // A step that failed (or ended without its pointer): no longer looking, so the next step can be asked for.
       case 'error' || 'agent_done' when looking && r['retrying'] != true:
-        looking = false;
-        notifyListeners();
+        _stopLooking();
     }
   }
 
   Future<void> _endOnPhone() async {
     active = false;
+    _lookingTimer?.cancel();
+    _lookingTimer = null;
+    unawaited(_records?.cancel());
+    _records = null;
     looking = false;
     _frame = null;
     _nodes.clear();
@@ -157,6 +174,10 @@ class ScreenCompanion extends ChangeNotifier {
   /// Stops at once: capture, the service and the highlight on the phone, then the record in the chat.
   Future<void> stop(AgentController agent) async {
     active = false;
+    _lookingTimer?.cancel();
+    _lookingTimer = null;
+    unawaited(_records?.cancel());
+    _records = null;
     looking = false;
     _frame = null;
     _nodes.clear();
