@@ -13,6 +13,13 @@ import 'port_forward.dart';
 import 'remote_fs.dart';
 import 'remote_profile.dart';
 
+/// A fresh backup key: 32 random bytes as 64 lowercase hex characters (the form the host and the profile store expect).
+/// One generator for the app (ARS-08); the server and the phone both turn backups on with it.
+String newBackupKey() {
+  final r = Random.secure();
+  return [for (var i = 0; i < 32; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+}
+
 /// Which agent the app uses: the one on this phone, or the one on the user's own server. Owns the saved server, the
 /// key, the ssh files, putting the host on the server, and switching between the two.
 ///
@@ -323,7 +330,7 @@ class RemoteMode extends ChangeNotifier {
       // The key made here is sealed before it reaches the disk; an old backup remains readable after a restart.
       key = p.backupKey ?? await _openedBackupKey(p);
       if (key == null) {
-        key = _newKey();
+        key = newBackupKey();
         profile = await store!.save(p.copyWith(backupKey: key));
       }
     }
@@ -437,11 +444,6 @@ class RemoteMode extends ChangeNotifier {
     final offer = _offerRestore && !active;
     _offerRestore = false;
     return offer;
-  }
-
-  static String _newKey() {
-    final r = Random.secure();
-    return [for (var i = 0; i < 32; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
   }
 
   /// Forgets the server: stops using it, deletes the ssh files and the key.

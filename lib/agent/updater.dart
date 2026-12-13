@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+export '../ui/format.dart' show formatBytes;
+
 /// A published GitHub release with the APK that fits this phone.
 class AppRelease {
   AppRelease({
@@ -106,6 +108,9 @@ class UpdateDownload {
 enum UpdatePhase { idle, checking, upToDate, available, downloading, ready, failed }
 
 /// Checks GitHub releases for a newer APK and drives the download and install. GitHub (full) build only.
+///
+/// A singleton (ARS-12) because it outlives every screen and holds one download; anything that belongs to one agent is
+/// constructed with that agent instead (see AgentClient).
 class Updater extends ChangeNotifier {
   Updater._();
   static final instance = Updater._();
@@ -379,11 +384,4 @@ int compareVersions(String a, String b) {
     if (d != 0) return d.sign;
   }
   return 0;
-}
-
-/// "37.4 MB" and the like.
-String formatBytes(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
-  return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
 }

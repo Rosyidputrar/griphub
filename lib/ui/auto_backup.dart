@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -286,11 +285,6 @@ class _PhoneBackupCardState extends State<PhoneBackupCard> with BusyActions {
     }
   }
 
-  static String _newKey() {
-    final r = Random.secure();
-    return [for (var i = 0; i < 32; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
-  }
-
   /// Turns the backups on (with a fresh key, shown once to write down) or off.
   Future<void> _toggle(bool on) async {
     if (!on) {
@@ -314,7 +308,7 @@ class _PhoneBackupCardState extends State<PhoneBackupCard> with BusyActions {
       if (mounted) setState(() => _status = s);
       return;
     }
-    final key = _newKey();
+    final key = newBackupKey();
     final s = (await widget.agent.client.call<Map>('auto_backup_configure', {'key': key})).cast<String, dynamic>();
     if (mounted) setState(() => _status = s);
     if (mounted) await showRecoveryCode(context, key);

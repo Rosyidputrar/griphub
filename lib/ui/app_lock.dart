@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../agent/agent_backend.dart';
 import 'i18n.dart';
 import 'errors.dart';
 import 'kit.dart';
@@ -37,7 +37,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     // the Recents snapshot, taken while backgrounded, not the lock screen.
     // (The toggle in Settings sends the same call when it flips.)
     unawaited(
-      const MethodChannel('griphub/agent')
+      PlatformBackend.method
           .invokeMethod('setSecure', Appearance.instance.appLock)
           .catchError((_) {}),
     );

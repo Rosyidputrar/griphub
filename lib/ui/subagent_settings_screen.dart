@@ -6,6 +6,7 @@ import '../agent/agent_controller.dart';
 import '../agent/integrations.dart';
 import '../agent/pricing.dart';
 import 'chat_extras.dart';
+import 'format.dart';
 import 'i18n.dart';
 import 'errors.dart';
 import 'kit.dart';
@@ -21,7 +22,6 @@ const _maxMinutes = 1440;
 /// Highest cost limit the custom field accepts.
 const _maxCredits = 100000;
 
-String _credits(double v) => '${localNumber(formatCredits(v))} ${tr('credits')}';
 String _minutes(double v) => '${v.toInt()} ${tr('min')}';
 
 /// One line for both limits ("50 credits • 30 min", "No cost limit • No time limit"),
@@ -31,13 +31,13 @@ String subagentSpendNote(AppSettings? s) {
   final cost = s?.subagentCreditLimit ?? subagentDefaultCredits;
   return cost == 0
       ? tr('No cost limit: a subagent keeps spending until its time limit or your daily budget stops it. Up to 3 run at once.')
-      : tr('Each subagent can spend up to {n}, and up to 3 run at once. Costs are estimates.').replaceAll('{n}', _credits(cost));
+      : tr('Each subagent can spend up to {n}, and up to 3 run at once. Costs are estimates.').replaceAll('{n}', formatCreditsLabel(cost));
 }
 
 String subagentLimitsSummary(AppSettings? s) {
   final cost = s?.subagentCreditLimit ?? subagentDefaultCredits;
   final time = s?.subagentMinutesLimit ?? subagentDefaultMinutes;
-  return '${cost == 0 ? tr('No cost limit') : _credits(cost)} • ${time == 0 ? tr('No time limit') : _minutes(time)}';
+  return '${cost == 0 ? tr('No cost limit') : formatCreditsLabel(cost)} • ${time == 0 ? tr('No time limit') : _minutes(time)}';
 }
 
 /// The chat's approval modes, labelled like Settings → Agent behaviour.
@@ -155,7 +155,7 @@ class _SubagentSettingsScreenState extends State<SubagentSettingsScreen> {
                 key: const ValueKey('cost'),
                 value: cost,
                 presets: const [10, 25, 50],
-                format: _credits,
+                format: formatCreditsLabel,
                 hint: tr('Credits, e.g. 40'),
                 decimals: true,
                 max: _maxCredits.toDouble(),

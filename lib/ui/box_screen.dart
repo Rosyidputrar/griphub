@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../agent/agent_client.dart';
 import '../agent/agent_controller.dart';
 import '../agent/integrations.dart';
+import 'format.dart';
 import 'i18n.dart';
 import 'errors.dart';
 import 'kit.dart';
@@ -14,12 +15,6 @@ import 'server_guide.dart';
 import 'task_log.dart';
 import 'terminal_screen.dart';
 import 'theme.dart';
-
-String _size(int bytes) {
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
-  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
-  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
-}
 
 String _upFor(DateTime since) {
   final d = DateTime.now().toUtc().difference(since.toUtc());
@@ -498,7 +493,7 @@ class _BoxScreenState extends State<BoxScreen> {
             Text(tr('Using now'), style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 10),
             Text(
-              '${tr('Memory')}  ${_size(u.memoryBytes)}${limit == null ? '' : ' ${tr('of')} ${_size(limit)}'}',
+              '${tr('Memory')}  ${formatBytesCoarse(u.memoryBytes)}${limit == null ? '' : ' ${tr('of')} ${formatBytesCoarse(limit)}'}',
               style: TextStyle(fontFamily: mono, fontSize: 12.5, color: p.muted),
             ),
             if (fraction != null)

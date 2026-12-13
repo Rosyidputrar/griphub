@@ -72,6 +72,10 @@ const supportedProtocol = 1;
 /// Talks to the pi agent host (agent/src/host.ts): a Node child process on this phone, or a daemon on a server reached
 /// through ssh. Commands and records are JSONL; see the host for the protocol.
 ///
+/// Two lifetimes, on purpose (ARS-12): whichever pieces belong to one agent (`RemoteMode`, `WidgetSync`, Features) are
+/// constructed with that agent and passed in, so tests can run two side by side; processes that outlive every screen
+/// (`Updater`, `ScreenCompanion`, `Appearance`) are singletons (`instance`). Do not add a singleton for agent state.
+///
 /// With a server agent ([remote] set) the link can drop. The client then reconnects by itself, asks the host to replay
 /// what it missed (`resume`), drops anything it already has, and tells whoever listens when the replay was not possible
 /// (a `resync` record: reload the state instead).
@@ -312,6 +316,19 @@ class AgentClient {
   /// Toggles FLAG_SECURE (no Recents thumbnails or screenshots) while app
   /// lock is on. Fire-and-forget safe: the native side ignores unknown calls.
   Future<void> setSecure(bool secure) => _method.invokeMethod('setSecure', secure);
+
+  /// Whether Android's accessibility service ("GripHub Pendamping Layar") is on, which lets the screen companion
+  /// read the screen's elements. False where there is no platform side.
+  Future<bool> a11yStatus() async {
+    try {
+      return await _method.invokeMethod<bool>('a11yStatus') ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// Opens Android's accessibility settings, where the user turns that reader on.
+  Future<void> openA11ySettings() => _method.invokeMethod('a11yOpenSettings');
 
   /// Copies a file into the phone's Download/GripHub folder; returns where it landed.
   Future<String> saveToDownloads(String path) async =>

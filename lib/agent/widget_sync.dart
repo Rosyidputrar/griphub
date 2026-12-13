@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'agent_controller.dart';
 import 'features.dart';
 import 'models.dart';
+import 'platform_channels.dart';
 
 /// The home-screen widgets' view of the app (Fitur 7; android Widgets.kt): the real state of the chat, background
 /// jobs, subagents, tasks, approvals and credits, sent to the widgets whenever it changes. Nothing polls: the
@@ -46,7 +47,7 @@ class WidgetSync {
   String? _last;
   Listenable? _listening;
 
-  static const _method = MethodChannel('griphub/agent');
+  static const _method = PlatformChannels.agent;
 
   /// Starts following the app; [also] are more things to follow (settings, theme).
   void start({List<Listenable> also = const []}) {

@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 
 import 'agent_controller.dart';
+import 'platform_channels.dart';
 
 /// Screen companion (Fitur 5; android Companion.kt, agent/src/companion.ts): the agent sees the user's screen one frame
 /// at a time, when a step needs it, and points at the element of the step with a highlight over the other app. The
@@ -11,11 +11,14 @@ import 'agent_controller.dart';
 ///
 /// Started only by the user, with Android's consent each time; Stop ends capture at once. Frames go to the host for one
 /// request and are kept nowhere (not in the chat, not in memory, not in a file).
+///
+/// A singleton (ARS-12): Android has one capture session, and it outlives the screens that start or stop it. State that
+/// belongs to one agent is injected instead (see AgentClient).
 class ScreenCompanion extends ChangeNotifier {
   ScreenCompanion._();
   static final instance = ScreenCompanion._();
 
-  static const _method = MethodChannel('griphub/agent');
+  static const _method = PlatformChannels.agent;
 
   /// Capture is allowed and on.
   bool active = false;
