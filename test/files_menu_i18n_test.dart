@@ -22,6 +22,16 @@ Future<void> settle(WidgetTester tester) async {
 }
 
 void main() {
+  test('UI-08: the black image viewer asks for light status bar icons', () {
+    final src = File('lib/ui/files_screen.dart').readAsStringSync();
+    final viewer = src.indexOf('class _ImageViewer');
+    expect(viewer, greaterThanOrEqualTo(0));
+    final blackAppBar = src.indexOf('backgroundColor: Colors.black', viewer);
+    final overlay = src.indexOf('systemOverlayStyle: SystemUiOverlayStyle.light', viewer);
+    expect(blackAppBar, greaterThan(viewer), reason: 'the viewer still has its black bar');
+    expect(overlay, greaterThan(blackAppBar), reason: 'the light theme drew dark status icons on the black bar');
+  });
+
   testWidgets('the file menu is in Indonesian', (tester) async {
     final dir = Directory.systemTemp.createTempSync('files_menu_i18n_');
     addTearDown(() => dir.deleteSync(recursive: true));

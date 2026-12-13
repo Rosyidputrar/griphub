@@ -966,6 +966,8 @@ class _ImageViewerState extends State<_ImageViewer> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
+        // The bar is black in both themes, so its status icons must be light (the theme's dark icons were invisible).
+        systemOverlayStyle: SystemUiOverlayStyle.light,
         title: Text(
           _baseName(path),
           style: const TextStyle(fontFamily: mono, fontSize: 15, color: Colors.white),

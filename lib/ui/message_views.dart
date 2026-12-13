@@ -277,10 +277,26 @@ class QueuedMessageView extends StatefulWidget {
 }
 
 class _QueuedMessageViewState extends State<QueuedMessageView> with SingleTickerProviderStateMixin {
-  late final _enter = AnimationController(vsync: this, duration: Motion.normal)..forward();
+  late final AnimationController _enter;
+  late final CurvedAnimation _curve;
+
+  @override
+  void initState() {
+    super.initState();
+    _enter = AnimationController(vsync: this, duration: Motion.normal)..forward();
+    _curve = CurvedAnimation(parent: _enter, curve: Motion.curve);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // With animations off the message is simply there, not an entrance cut short after its first frame.
+    if (Motion.reduced(context) && _enter.value < 1) _enter.value = 1;
+  }
 
   @override
   void dispose() {
+    _curve.dispose();
     _enter.dispose();
     super.dispose();
   }
@@ -290,12 +306,10 @@ class _QueuedMessageViewState extends State<QueuedMessageView> with SingleTicker
     final p = context.palette;
     final text = Theme.of(context).textTheme;
     final q = widget.prompt;
-    if (Motion.reduced(context)) _enter.value = 1;
-    final curve = CurvedAnimation(parent: _enter, curve: Motion.curve);
     return FadeTransition(
-      opacity: curve,
+      opacity: _curve,
       child: SlideTransition(
-        position: Tween(begin: const Offset(0, 0.15), end: Offset.zero).animate(curve),
+        position: Tween(begin: const Offset(0, 0.15), end: Offset.zero).animate(_curve),
         child: Align(
           alignment: Alignment.centerRight,
           child: ConstrainedBox(
@@ -627,18 +641,36 @@ class _TypewriterMarkdownState extends State<TypewriterMarkdown> with SingleTick
 
   bool get _behind => _shown < widget.text.length;
 
+  /// Set from MediaQuery; with animations off the reply is not typed at all (it would be a 30 fps stream of rebuilds
+  /// and forced auto-scrolls, exactly what "reduce motion" asks to avoid).
+  bool _reduced = false;
+
   @override
-  void initState() {
-    super.initState();
-    if (_behind) _ticker.start();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = Motion.reduced(context);
+    if (_reduced) {
+      _ticker.stop();
+      _shown = widget.text.length;
+      _carry = 0;
+    } else if (_behind && !_ticker.isActive) {
+      _last = Duration.zero;
+      _painted = Duration.zero;
+      _ticker.start();
+    }
   }
 
   @override
   void didUpdateWidget(TypewriterMarkdown old) {
     super.didUpdateWidget(old);
     if (_shown > widget.text.length) _shown = widget.text.length;
-    if (_behind && !_ticker.isActive) {
+    if (_reduced) {
+      _shown = widget.text.length;
+      _ticker.stop();
+      _carry = 0;
+    } else if (_behind && !_ticker.isActive) {
       _last = Duration.zero;
+      _painted = Duration.zero;
       _ticker.start();
     }
   }
@@ -673,7 +705,7 @@ class _TypewriterMarkdownState extends State<TypewriterMarkdown> with SingleTick
 
   @override
   Widget build(BuildContext context) {
-    final typing = widget.live || _behind;
+    final typing = !_reduced && (widget.live || _behind);
     if (!typing) {
       _blocks.clear();
       return MarkdownText(widget.text);

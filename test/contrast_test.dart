@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/ui/code_view.dart';
 import 'package:griphub_agent/ui/home_shell.dart';
+import 'package:griphub_agent/ui/kit.dart';
 import 'package:griphub_agent/ui/theme.dart';
 
 double contrast(Color a, Color b) {
@@ -91,6 +92,26 @@ void smallContrastTests() {
       expect(contrast(onFill(fill), fill), greaterThanOrEqualTo(4.5), reason: '$fill');
     }
     expect(onFill(const Color(0xFF6E56CF)), Colors.white, reason: 'a dark fill keeps white');
+  });
+
+  testWidgets('UI-03: a soft icon tile darkens a too-bright glyph to 3:1 in the light theme', (tester) async {
+    Future<Color> glyphFor(Color c) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: Scaffold(body: Center(child: IconTile(icon: Icons.circle, color: c))),
+        ),
+      );
+      return tester.widget<Icon>(find.byType(Icon)).color!;
+    }
+
+    for (final c in const [Colors.amber, Colors.cyan, Colors.orange, Colors.blue, Color(0xFFF59E0B)]) {
+      final bg = Color.alphaBlend(c.withValues(alpha: 0.14), Palette.light.bg);
+      expect(contrast(c, bg), lessThan(3), reason: '$c was supposed to be too bright (checked by the audit)');
+      expect(contrast(await glyphFor(c), bg), greaterThanOrEqualTo(3), reason: '$c');
+    }
+    // A glyph that already reads is left as it is.
+    expect(await glyphFor(Palette.light.text), Palette.light.text);
   });
 
   test('UI-21: the light theme\'s code comments read on a card', () {

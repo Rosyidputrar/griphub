@@ -245,6 +245,7 @@ class SubagentCard extends StatefulWidget {
 
 class _SubagentCardState extends State<SubagentCard> with _Ticking, SingleTickerProviderStateMixin {
   late final AnimationController _enter;
+  late final CurvedAnimation _curve;
 
   @override
   SubagentState get ticking => widget.state;
@@ -254,11 +255,20 @@ class _SubagentCardState extends State<SubagentCard> with _Ticking, SingleTicker
     super.initState();
     final first = _entered.add(widget.state.id);
     _enter = AnimationController(vsync: this, duration: Motion.normal, value: first ? 0 : 1);
+    _curve = CurvedAnimation(parent: _enter, curve: Motion.curve);
     if (first) _enter.forward();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // With animations off the card is simply there.
+    if (Motion.reduced(context) && _enter.value < 1) _enter.value = 1;
+  }
+
+  @override
   void dispose() {
+    _curve.dispose();
     _enter.dispose();
     super.dispose();
   }
@@ -274,7 +284,6 @@ class _SubagentCardState extends State<SubagentCard> with _Ticking, SingleTicker
     final activity = subagentActivity(s);
     final ap = s.approval;
     final duration = Motion.of(context, Motion.normal);
-    if (Motion.reduced(context)) _enter.value = 1;
 
     // Below the header: what it does now, or how it ended.
     final Widget? detail = switch (s.status) {
@@ -451,9 +460,9 @@ class _SubagentCardState extends State<SubagentCard> with _Ticking, SingleTicker
     );
 
     return FadeTransition(
-      opacity: CurvedAnimation(parent: _enter, curve: Motion.curve),
+      opacity: _curve,
       child: SlideTransition(
-        position: Tween(begin: const Offset(0, 0.08), end: Offset.zero).animate(CurvedAnimation(parent: _enter, curve: Motion.curve)),
+        position: Tween(begin: const Offset(0, 0.08), end: Offset.zero).animate(_curve),
         child: Semantics(
           button: true,
           label: '${tr('Subagent')}, ${tr(s.statusKey)}',
