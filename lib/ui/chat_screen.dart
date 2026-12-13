@@ -304,9 +304,13 @@ class _ChatScreenState extends State<ChatScreen> {
   /// snackbar on every keystroke.
   String? _suggestError;
 
-  void _showSuggestError(Object e) {
-    final message = friendlyError(e);
-    if (!mounted || _suggestError == message) return;
+  /// Says why the @ list or the / list could not be filled, unless there is nothing to look in yet: a chat with no
+  /// session (a new chat without a project) has no files to list, and that normal state must not interrupt typing.
+  void _showSuggestError(Object error) {
+    if (!mounted || agent.sessionId == null) return;
+    final message = friendlyError(error);
+    final lower = message.toLowerCase();
+    if (message.isEmpty || lower.contains('no chat') || lower.contains('no session') || _suggestError == message) return;
     _suggestError = message;
     ScaffoldMessenger.maybeOf(context)
       ?..hideCurrentSnackBar()
