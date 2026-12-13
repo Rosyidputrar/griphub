@@ -31,6 +31,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import {
 	closeSync,
+	constants,
 	readFileSync,
 	existsSync,
 	fstatSync,
@@ -39,14 +40,16 @@ import {
 	openSync,
 	readdirSync,
 	readSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
+	type Stats,
 	writeSync,
 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { deflateRaw, inflateRawSync } from "node:zlib";
 import { readSecureJson, readSecureJsonStrict, writeSecureJson } from "./secure.js";
@@ -929,6 +932,71 @@ export interface RestoreTarget {
 }
 
 /**
+ * Where a restore may write [rel] under [base], or null when it must be skipped. Nothing may leave [base], follow a
+ * symbolic link (an archive's path could otherwise land outside the folder, and a link already there would send the
+ * write through it), or bring back git's own control files: `.git/config` can point git at another directory and
+ * `.git/hooks` runs code on the next git command. The final write opens with O_NOFOLLOW for the same reason.
+ */
+export function restoreTarget(base: string, rel: string): string | null {
+	const parts = rel.split("/");
+	if (!parts.length || parts.some((p) => p === "" || p === "." || p === ".." || p.includes("\\") || p.includes("\0"))) return null;
+	for (let i = 0; i < parts.length - 1; i++) {
+		if (parts[i] === ".git" && (parts[i + 1] === "hooks" || parts[i + 1] === "config")) return null;
+	}
+	if (parts[parts.length - 1] === ".git") return null;
+	let root: string;
+	try {
+		mkdirSync(base, { recursive: true });
+		root = realpathSync(base);
+	} catch {
+		return null;
+	}
+	let at = root;
+	for (let i = 0; i < parts.length; i++) {
+		at = join(at, parts[i]);
+		let s: Stats;
+		try {
+			s = lstatSync(at);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+			return null;
+		}
+		if (s.isSymbolicLink()) return null;
+		if (i < parts.length - 1 ? !s.isDirectory() : !s.isFile()) return null;
+	}
+	try {
+		// A parent swapped for a link after the checks above is caught by its real path. A parent that is not made
+		// yet (a new project folder) is fine: the nearest existing one must still be inside the root.
+		let parent = dirname(at);
+		for (;;) {
+			try {
+				const back = relative(root, realpathSync(parent));
+				if (back === ".." || back.startsWith(`..${sep}`) || isAbsolute(back)) return null;
+				break;
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "ENOENT") return null;
+				const up = dirname(parent);
+				if (up === parent) return null;
+				parent = up;
+			}
+		}
+	} catch {
+		return null;
+	}
+	return at;
+}
+
+/** Writes a restored file without following a symbolic link at [file] (the final component of a restoreTarget). */
+export function writeRestoredFile(file: string, data: Buffer, mode = 0o644) {
+	const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, mode);
+	try {
+		writeSync(fd, data);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
  * Puts a server backup's data on this phone: chats (moved to this phone's workspace), skills, prompts, runs, the
  * workspace with its .git, the secrets (encrypted again with this phone's key), and the deploy key when this phone
  * has none. Settings that belong to the machine stay the phone's own.
@@ -989,7 +1057,7 @@ function restoreEntries(
 		let target: string | null = null;
 		let data = e.data;
 		if (root === "agent" && RESTORE_AGENT.some((f) => f(rel))) {
-			target = join(to.agentDir, rel);
+			target = restoreTarget(to.agentDir, rel);
 			// Chats and runs name their folder; the server's workspace path becomes this phone's.
 			if (rel.endsWith(".jsonl")) {
 				const text = data.toString("utf8");
@@ -997,7 +1065,12 @@ function restoreEntries(
 				data = Buffer.from(nl < 0 ? rebase(text) : rebase(text.slice(0, nl)) + text.slice(nl));
 			} else if (rel === "griphub/runs.json") data = Buffer.from(rebase(data.toString("utf8")));
 		} else if (root === "secure" && RESTORE_SECURE.has(rel)) {
-			const file = join(to.agentDir, rel);
+			target = restoreTarget(to.agentDir, rel);
+			if (!target) {
+				skipped++;
+				continue;
+			}
+			const file = target;
 			let value = JSON.parse(data.toString("utf8"));
 			// A backup made by an older version holds `null` for a store it could not read: writing that would wipe the real one.
 			if (value === null || typeof value !== "object") continue;
@@ -1011,32 +1084,26 @@ function restoreEntries(
 				if (settings.projectSearch) settings.projectSearch = JSON.parse(rebase(JSON.stringify(settings.projectSearch)));
 				value = { ...value, settings };
 			}
-			mkdirSync(join(file, ".."), { recursive: true });
+			mkdirSync(dirname(file), { recursive: true });
 			writeSecureJson(file, value);
 			restored++;
 			continue;
 		} else if (root === "workspace") {
-			target = join(to.workspace, rel);
+			target = restoreTarget(to.workspace, rel);
 		} else if (root === "home" && (rel === ".ssh/id_ed25519" || rel === ".ssh/id_ed25519.pub")) {
-			const file = join(to.home, rel);
-			if (existsSync(file)) {
+			target = restoreTarget(to.home, rel);
+			if (target && existsSync(target)) {
 				keptSshKey = true;
 				skipped++;
 				continue;
 			}
-			target = file;
 		}
 		if (!target) {
 			skipped++;
 			continue;
 		}
-		mkdirSync(join(target, ".."), { recursive: true });
-		const fd = openSync(target, "w", root === "home" ? 0o600 : 0o644);
-		try {
-			writeSync(fd, data);
-		} finally {
-			closeSync(fd);
-		}
+		mkdirSync(dirname(target), { recursive: true });
+		writeRestoredFile(target, data, root === "home" ? 0o600 : 0o644);
 		restored++;
 	}
 	return { restored, skipped, keptSshKey, createdAt: manifest.createdAt ?? null, notBackedUp: manifest.skipped ?? [] };

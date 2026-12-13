@@ -43,6 +43,27 @@ interface Entry extends PreviewInfo {
 	timer?: NodeJS.Timeout;
 }
 
+/**
+ * What a preview page may reach. The page itself is arbitrary code the agent (or a project it cloned) wrote, and the
+ * server's address carries the secret token, so the page must not be able to send it anywhere: no external connect,
+ * form, base, script or image. Same-origin files (css, js, images, fonts), data: and blob: are what a local page needs.
+ */
+const CSP = [
+	"default-src 'self'",
+	"base-uri 'none'",
+	"form-action 'none'",
+	"object-src 'none'",
+	"frame-ancestors 'none'",
+	"script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
+	"style-src 'self' 'unsafe-inline' data:",
+	"img-src 'self' data: blob:",
+	"font-src 'self' data:",
+	"media-src 'self' data: blob:",
+	"worker-src 'self' blob:",
+	"child-src 'self' blob:",
+	"connect-src 'self'",
+].join("; ");
+
 const TYPES: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
 	".htm": "text/html; charset=utf-8",
@@ -148,7 +169,11 @@ export class Preview {
 			res.destroy();
 			return;
 		}
-		res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+		res.writeHead(status, {
+			"content-type": "text/plain; charset=utf-8",
+			"cache-control": "no-store",
+			"content-security-policy": CSP,
+		});
 		res.end(status === 404 ? "Not found" : status === 405 ? "Method not allowed" : "Error");
 	}
 
@@ -195,6 +220,7 @@ export class Preview {
 			"content-length": s.size,
 			// The page is being edited while it is looked at.
 			"cache-control": "no-store",
+			"content-security-policy": CSP,
 			"x-content-type-options": "nosniff",
 			"referrer-policy": "no-referrer",
 		});

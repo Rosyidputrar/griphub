@@ -4,13 +4,14 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { bundle } from "./helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 mkdirSync(join(here, "..", "build"), { recursive: true });
@@ -970,6 +971,42 @@ test("phone mode: a server's backup is restored on the phone's own agent with th
 	// No decrypted copy is left behind.
 	const leftovers = execFileSync("find", [dir, "-name", "restore-*.zip"]).toString().trim();
 	assert.equal(leftovers, "");
+});
+
+test("phone mode: a local backup restore follows no link and refuses git's control files", async (t) => {
+	const dir = home(t);
+	const ws = join(dir, "workspace");
+	const outside = mkdtempSync(join(tmpdir(), "gh-outside-"));
+	t.after(() => rmSync(outside, { recursive: true, force: true }));
+	mkdirSync(join(ws, "site", ".git"), { recursive: true });
+	writeFileSync(join(ws, "site", ".git", "config"), "[core]\n\trepositoryformatversion = 0");
+	symlinkSync(outside, join(ws, "link"));
+	const { writeZip } = await bundle("workbench");
+	const zip = join(dir, "local.zip");
+	writeFileSync(
+		zip,
+		writeZip([
+			{ name: "workspace/site/index.html", data: Buffer.from("<h1>lokal</h1>") },
+			{ name: "workspace/site/.git/HEAD", data: Buffer.from("ref: refs/heads/main\n") },
+			{ name: "workspace/link/pwn.txt", data: Buffer.from("through a link") },
+			{ name: "workspace/site/.git/config", data: Buffer.from("[core]\n\thooksPath = /tmp/evil") },
+			{ name: "workspace/site/.git/hooks/pre-commit", data: Buffer.from("#!/bin/sh\nid") },
+		]),
+	);
+
+	const child = spawnHost([hostFile], { cwd: ws, env: env(dir), stdio: ["pipe", "pipe", "pipe"] });
+	t.after(() => child.kill("SIGKILL"));
+	const { until } = collect(child.stdout);
+	await until((r) => r.type === "ready", 60_000, "for ready");
+	child.stdin.write(`${JSON.stringify({ id: 1, type: "backup_restore", path: zip })}\n`);
+	const restored = await until((r) => r.type === "response" && r.id === 1);
+	assert.equal(restored.ok, true, restored.error);
+	assert.ok(restored.data.restored >= 2, JSON.stringify(restored.data));
+	assert.equal(readFileSync(join(ws, "site", "index.html"), "utf8"), "<h1>lokal</h1>", "a normal file is restored");
+	assert.equal(readFileSync(join(ws, "site", ".git", "HEAD"), "utf8"), "ref: refs/heads/main\n");
+	assert.equal(existsSync(join(outside, "pwn.txt")), false, "nothing lands outside the workspace");
+	assert.equal(readFileSync(join(ws, "site", ".git", "config"), "utf8"), "[core]\n\trepositoryformatversion = 0", "git's config stays");
+	assert.equal(existsSync(join(ws, "site", ".git", "hooks", "pre-commit")), false, "no hook is planted");
 });
 
 // ---------------------------------------------------------------------------

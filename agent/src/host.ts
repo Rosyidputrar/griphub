@@ -30,7 +30,15 @@ import {
 	VERSION,
 } from "@earendil-works/pi-coding-agent";
 import { agentsFileText, isManaged } from "./agents-file.js";
-import { AutoBackup, decryptBackup, isSnapshot, restoreBackup, restoreSnapshot } from "./autobackup.js";
+import {
+	AutoBackup,
+	decryptBackup,
+	isSnapshot,
+	restoreBackup,
+	restoreTarget,
+	restoreSnapshot,
+	writeRestoredFile,
+} from "./autobackup.js";
 import { CHAT_TOOLS, chatDate, chatDir, chatModeExtension, chatSystemPrompt, isChatCwd, modeOf } from "./chatmode.js";
 import { Checkpoints } from "./checkpoints.js";
 import { Container, type Distro } from "./container.js";
@@ -2015,9 +2023,13 @@ function restoreLocalBackup(path: string) {
 			skipped++;
 			continue;
 		}
-		const target = join(base, rel);
+		const target = restoreTarget(base, rel);
+		if (!target) {
+			skipped++;
+			continue;
+		}
 		mkdirSync(dirname(target), { recursive: true });
-		writeFileSync(target, e.data);
+		writeRestoredFile(target, e.data);
 		restored++;
 	}
 	return { restored, skipped };
