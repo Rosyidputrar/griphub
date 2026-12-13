@@ -145,21 +145,38 @@ String _firstLine(String report) {
   return '';
 }
 
-/// Repaints once a second while [state] runs, so durations tick.
+/// Repaints once a second while [state] runs, so durations tick. The timer only exists while the subagent is active
+/// and the card is on screen: a finished card, or one hidden behind another route, wakes nobody.
 mixin _Ticking<T extends StatefulWidget> on State<T> {
   Timer? _ticker;
   SubagentState get ticking;
 
-  void startTicking() {
+  /// Starts or stops the ticker to match [ticking] and whether the subtree is visible ([TickerMode]).
+  void syncTicking() {
+    final want = TickerMode.valuesOf(context).enabled && ticking.isActive;
+    if (want == (_ticker != null)) return;
+    if (!want) {
+      stopTicking();
+      return;
+    }
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      if (ticking.isActive) setState(() {});
+      if (!ticking.isActive) {
+        syncTicking(); // done meanwhile: stop waking for nothing
+        return;
+      }
+      setState(() {});
     });
+  }
+
+  void stopTicking() {
+    _ticker?.cancel();
+    _ticker = null;
   }
 
   @override
   void dispose() {
-    _ticker?.cancel();
+    stopTicking();
     super.dispose();
   }
 }
@@ -235,7 +252,6 @@ class _SubagentCardState extends State<SubagentCard> with _Ticking, SingleTicker
   @override
   void initState() {
     super.initState();
-    startTicking();
     final first = _entered.add(widget.state.id);
     _enter = AnimationController(vsync: this, duration: Motion.normal, value: first ? 0 : 1);
     if (first) _enter.forward();
@@ -249,6 +265,7 @@ class _SubagentCardState extends State<SubagentCard> with _Ticking, SingleTicker
 
   @override
   Widget build(BuildContext context) {
+    syncTicking();
     final p = context.palette;
     final text = Theme.of(context).textTheme;
     final s = widget.state;
@@ -699,7 +716,6 @@ class _SubagentSheetState extends State<SubagentSheet> with _Ticking {
   @override
   void initState() {
     super.initState();
-    startTicking();
     _queueController.addListener(() => setState(() {}));
   }
 
@@ -723,6 +739,7 @@ class _SubagentSheetState extends State<SubagentSheet> with _Ticking {
     return ListenableBuilder(
       listenable: agent,
       builder: (context, _) {
+        syncTicking();
         // Following: once this frame has laid out the new step, show its end.
         if (_follow && s.isActive) _followEnd();
         return _build(context);

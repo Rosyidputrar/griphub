@@ -17,6 +17,13 @@ class Drafts {
   static String root = '/data/data/id.griphub.agent/files';
   static const _max = 50;
 
+  /// The largest drafts file kept on disk. A draft that no longer fits is the oldest one: the same order [_max] drops
+  /// them in, so a huge paste cannot make every later save rewrite megabytes.
+  static const _maxSavedChars = 512 * 1024;
+
+  /// Files being written in the background (a paste): readers wait for the write instead of seeing a half file.
+  static final _pendingWrites = <String, Future<void>>{};
+
   File get _file => File('$root/drafts.json');
   Directory get _filesDir => Directory('$root/draft-files');
 
@@ -83,6 +90,8 @@ class Drafts {
     _generation[chat] = generation;
     final kept = <Map<String, dynamic>>[];
     for (final f in files) {
+      // A paste is written in the background: copy it only once it is complete.
+      await awaitWrite(f.path);
       var path = f.path;
       if (!path.startsWith(_filesDir.path)) {
         try {
@@ -121,13 +130,51 @@ class Drafts {
     _saveTimer = Timer(const Duration(milliseconds: 400), flush);
   }
 
-  void flush() {
+  /// Saves shortly after typing stops. The write itself is off the UI thread; callers may await it (tests do).
+  Future<void> flush() {
     _saveTimer?.cancel();
     _saveTimer = null;
+    final text = _encodeForDisk();
+    return _writes = _writes.then((_) => _write(text));
+  }
+
+  Future<void> _writes = Future<void>.value();
+
+  Future<void> _write(String text) async {
     try {
-      _file.writeAsStringSync(jsonEncode(_all));
+      await _file.writeAsString(text);
     } catch (_) {
       // Storage unavailable: drafts stay in memory.
+    }
+  }
+
+  /// JSON for the disk, with the oldest drafts dropped while it is over [_maxSavedChars].
+  String _encodeForDisk() {
+    final entries = _all.entries.toList();
+    var text = jsonEncode(_all);
+    while (text.length > _maxSavedChars && entries.isNotEmpty) {
+      entries.removeAt(0);
+      text = jsonEncode(Map.fromEntries(entries));
+    }
+    return text;
+  }
+
+  /// Registers a file that is being written off the UI thread (ui/chat_extras.dart pastes).
+  static void trackWrite(String path, Future<void> done) {
+    _pendingWrites[path] = done;
+    unawaited(done.then((_) {}, onError: (Object _) {}).whenComplete(() {
+      if (identical(_pendingWrites[path], done)) _pendingWrites.remove(path);
+    }));
+  }
+
+  /// Waits for a [trackWrite] write of [path], if one is still under way.
+  static Future<void> awaitWrite(String path) async {
+    final pending = _pendingWrites[path];
+    if (pending == null) return;
+    try {
+      await pending;
+    } catch (_) {
+      // A failed paste write leaves no usable file; the caller's own existence check decides what to do.
     }
   }
 

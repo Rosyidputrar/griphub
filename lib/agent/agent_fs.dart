@@ -149,33 +149,64 @@ class FsConflictException implements Exception {
 class LocalFs implements AgentFs {
   const LocalFs();
 
+  /// Entries a listing returns at most, so one huge folder cannot stall the picker; the host caps its own at
+  /// `maxList` (agent/src/fs.ts).
+  static const maxEntries = 5000;
+
+  /// How many `stat` calls run at once: enough to hide the syscall latency without opening thousands of handles.
+  static const _statConcurrency = 8;
+
   @override
   bool get isLocal => true;
 
   @override
   Future<List<FsEntry>> list(String path, {bool detectGit = false}) async {
-    final out = <FsEntry>[];
+    // Collect first, then stat in a bounded batch: one `await` per entry in a single stream serialises every syscall,
+    // which is slow for big folders.
+    final entities = <FileSystemEntity>[];
     await for (final e in Directory(path).list(followLinks: false)) {
-      // stat() follows links, so a link to a folder lists as a folder.
-      final stat = await e.stat();
-      final type = switch (stat.type) {
-        FileSystemEntityType.directory => FsType.dir,
-        FileSystemEntityType.notFound => FsType.missing,
-        _ => FsType.file,
-      };
-      final isDir = type == FsType.dir;
-      out.add(
-        FsEntry(
-          path: e.path,
-          type: type,
-          size: stat.size,
-          modified: stat.modified,
-          isLink: e is Link,
-          isGit: detectGit && isDir && await Directory('${e.path}/.git').exists(),
-        ),
-      );
+      entities.add(e);
+      if (entities.length >= maxEntries) break;
     }
-    return out;
+    final out = List<FsEntry?>.filled(entities.length, null);
+    var next = 0;
+    Future<void> worker() async {
+      while (true) {
+        final i = next++;
+        if (i >= entities.length) return;
+        final e = entities[i];
+        try {
+          // stat() follows links, so a link to a folder lists as a folder.
+          final stat = await e.stat();
+          final type = switch (stat.type) {
+            FileSystemEntityType.directory => FsType.dir,
+            FileSystemEntityType.notFound => FsType.missing,
+            _ => FsType.file,
+          };
+          final isDir = type == FsType.dir;
+          out[i] = FsEntry(
+            path: e.path,
+            type: type,
+            size: stat.size,
+            modified: stat.modified,
+            isLink: e is Link,
+            isGit: detectGit && isDir && await Directory('${e.path}/.git').exists(),
+          );
+        } catch (_) {
+          // Gone between the listing and the stat (or unreadable): show it as missing, not as an empty folder.
+          out[i] = FsEntry(
+            path: e.path,
+            type: FsType.missing,
+            size: -1,
+            modified: DateTime.fromMillisecondsSinceEpoch(0),
+            isLink: e is Link,
+          );
+        }
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < _statConcurrency; i++) worker()]);
+    return [for (final e in out) ?e];
   }
 
   @override

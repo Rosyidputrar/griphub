@@ -24,6 +24,26 @@ void main() {
     test('the conflict message names the file', () {
       expect(const FsConflictException('/a/b/notes.md').toString(), 'notes.md changed since it was opened');
     });
+
+    test('a folder bigger than the cap lists only the cap', () async {
+      for (var i = 0; i < LocalFs.maxEntries + 3; i++) {
+        File('${dir.path}/f$i.txt').writeAsStringSync('');
+      }
+      final entries = await const LocalFs().list(dir.path);
+      expect(entries, hasLength(LocalFs.maxEntries));
+    });
+
+    test('stats a folder in a batch and still reports types, sizes and .git', () async {
+      for (var i = 0; i < 40; i++) {
+        File('${dir.path}/f$i.txt').writeAsStringSync('x');
+      }
+      Directory('${dir.path}/sub/.git').createSync(recursive: true);
+      final entries = await const LocalFs().list(dir.path, detectGit: true);
+      expect(entries, hasLength(41));
+      expect(entries.where((e) => e.isDir).single.path, '${dir.path}/sub');
+      expect(entries.where((e) => e.isDir).single.isGit, isTrue);
+      expect(entries.where((e) => !e.isDir).map((e) => e.size), everyElement(1));
+    });
   });
 
   group('path helpers', () {
