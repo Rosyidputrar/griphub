@@ -274,7 +274,9 @@ test("a test script changed by the task is not run at all, and says why", async 
 	assert.deepEqual(ev[0].evidence.testsTouched, ["package.json (test)"]);
 	assert.equal(ev[0].evidence.exitCode, null);
 	assert.ok(!h.records.some((r) => r.type === "verify" && r.phase === "running"), "nothing ran");
-	assert.ok(!h.records.some((r) => r.type === "approval"), "nothing to approve: nothing runs");
+	// The agent's own `node -e` now asks (AGT-03); this asserts the project's check was not offered, not that the turn
+	// asked nothing at all.
+	assert.ok(!h.records.some((r) => r.type === "approval" && /project's own test command/.test(r.reason ?? "")), "nothing to approve: nothing runs");
 });
 
 test("tests in a folder that .gitignore names are still watched", async (t) => {

@@ -602,6 +602,34 @@ test("server mode: a background run nobody watches is refused a risky command, a
 	assert.ok(!c.records.some((r) => r.type === "approval"), "nobody was asked");
 });
 
+test("phone mode: a background run nobody watches is refused a risky command too", async (t) => {
+	const tool = JSON.stringify({ name: "bash", arguments: { command: "rm -rf build" } });
+	const h = await phoneWithModel(t, 128_000, undefined, { MOCK_TOOL: tool });
+	mkdirSync(join(h.ws, "build"));
+	writeFileSync(join(h.ws, "build", "keep.txt"), "still here");
+	const queued = await h.call("run_enqueue", { prompt: "Bersihkan build", dir: h.ws });
+	assert.equal(queued.ok, true, queued.error);
+	const done = await h.until((r) => r.type === "run_finished", 30_000, "for the run");
+	assert.equal(done.run.status, "done");
+	assert.match(done.run.summary, /nobody is watching this run/);
+	assert.equal(readFileSync(join(h.ws, "build", "keep.txt"), "utf8"), "still here", "the refusal was real");
+	assert.ok(!h.records.some((r) => r.type === "approval"), "nobody was asked on the phone either");
+});
+
+test("phone mode: a background run that changes a file is snapshotted first, so it can be undone", async (t) => {
+	const tool = JSON.stringify({ name: "write", arguments: { path: "agent-note.txt", content: "left by a run" } });
+	const h = await phoneWithModel(t, 128_000, undefined, { MOCK_TOOL: tool });
+	const queued = await h.call("run_enqueue", { prompt: "Write a note", dir: h.ws });
+	assert.equal(queued.ok, true, queued.error);
+	const done = await h.until((r) => r.type === "run_finished", 30_000, "for the run");
+	assert.equal(done.run.status, "done", done.run.summary);
+	assert.equal(readFileSync(join(h.ws, "agent-note.txt"), "utf8"), "left by a run");
+	const checkpoints = await h.call("checkpoints", { dir: h.ws });
+	assert.ok(checkpoints.data.length >= 1, "the run's first change was snapshotted");
+	const plan = await h.call("checkpoint_restore_plan", { checkpoint: checkpoints.data[0].id, dir: h.ws });
+	assert.ok(plan.data.removes.includes("agent-note.txt"), "the snapshot was taken before the file existed, so undo removes it");
+});
+
 test("server mode: with nobody looking, a finished subagent is pushed to ntfy; with the app open it is not", async (t) => {
 	// A stand-in ntfy server.
 	const pushes = [];
@@ -948,7 +976,7 @@ async function phoneWithModel(t, contextWindow, compactAt, extra = {}, model = "
 		await call("prompt", { text: `Langkah ${i}: ${"kata ".repeat(8000)}` });
 		await until((r, j) => j >= from && r.type === "agent_done" && typeof r.turnMs === "number");
 	};
-	return { records, until, call, say };
+	return { records, until, call, say, dir, ws: join(dir, "workspace") };
 }
 
 test("review before a commit: lines per file against the last commit, and a message the chat's model writes", async (t) => {

@@ -1713,8 +1713,9 @@ async function reopenSession() {
 }
 
 /**
- * The guard for a server's background runs, which nobody is watching: risky commands and writes outside the project
- * are refused rather than asked about (guard.ts `deny_risky`). On the phone background runs have no guard, as before.
+ * The guard for a background run, which nobody is watching: risky commands, writes outside the project and writes to
+ * the agent's own state are refused rather than asked about (guard.ts `deny_risky`). This is used on the phone too:
+ * a scheduled or queued run has no one to answer a card there either (AGT-02/FUNC-B-04).
  */
 function unattendedGuard(cwd: string): Guard {
 	const g = new Guard({
@@ -1734,7 +1735,7 @@ async function backgroundSession(cwd: string): Promise<RunSession> {
 	const { session: bg } = await buildSession(SessionManager.create(cwd || workspace), {
 		interactive: false,
 		onLimit: (reason) => (error = reason),
-		unattended: server ? unattendedGuard(cwd || workspace) : undefined,
+		unattended: unattendedGuard(cwd || workspace),
 	});
 	bg.subscribe((e) => {
 		const m = (e as any).message;
