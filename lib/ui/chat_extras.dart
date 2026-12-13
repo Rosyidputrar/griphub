@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -11,6 +12,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../agent/agent_client.dart';
 import '../agent/agent_controller.dart';
 import '../agent/agent_fs.dart';
+import '../agent/drafts.dart';
 import '../agent/features.dart';
 import '../agent/sent_attachments.dart';
 import '../agent/updater.dart' show formatBytes;
@@ -104,20 +106,32 @@ class LongPasteFormatter extends TextInputFormatter {
   }
 }
 
-/// Writes pasted text to a file and returns it as an attachment. Synchronous: it is a paste (kilobytes),
-/// and the chip should be there the moment the field stays empty.
+/// Writes pasted text to a file and returns it as an attachment. A small paste is written at once (the chip is there
+/// the moment the field stays empty); a large one is written off the UI thread, so it cannot block a frame. Readers
+/// that need the contents (the send path, a draft copy) wait with [Drafts.awaitWrite].
 Attachment pastedAttachment(String text) {
   final dir = Directory('${Directory.systemTemp.path}/griphub-paste/${DateTime.now().microsecondsSinceEpoch}')
     ..createSync(recursive: true);
-  final file = File('${dir.path}/$pastedName')..writeAsStringSync(text);
+  final file = File('${dir.path}/$pastedName')..createSync();
+  if (text.length <= _smallPasteChars) {
+    file.writeAsStringSync(text);
+  } else {
+    Drafts.trackWrite(file.path, file.writeAsString(text));
+  }
   return Attachment(file.path, pastedName, mime: 'text/plain');
 }
+
+/// A paste up to this size is written before returning: on a typical clipboard it is a few milliseconds, and the
+/// caller can read it straight away. Above it the write goes to the background.
+const _smallPasteChars = 64 * 1024;
+const _smallPasteBytes = 64 * 1024;
 
 /// What a pasted picture is called; the type decides the extension.
 const pastedImageStem = 'pasted-image';
 
 /// Writes a picture pasted from the keyboard (its bytes and type) to a file and returns it as an attachment, like
-/// [pastedAttachment] does for long text.
+/// [pastedAttachment] does for long text: small pictures land at once, screenshots of a few megabytes go to the
+/// background so the paste does not block a frame.
 Attachment pastedImageAttachment(Uint8List bytes, String mime) {
   final ext = switch (mime) {
     'image/jpeg' => 'jpg',
@@ -127,7 +141,12 @@ Attachment pastedImageAttachment(Uint8List bytes, String mime) {
   };
   final dir = Directory('${Directory.systemTemp.path}/griphub-paste/${DateTime.now().microsecondsSinceEpoch}')
     ..createSync(recursive: true);
-  final file = File('${dir.path}/$pastedImageStem.$ext')..writeAsBytesSync(bytes);
+  final file = File('${dir.path}/$pastedImageStem.$ext')..createSync();
+  if (bytes.length <= _smallPasteBytes) {
+    file.writeAsBytesSync(bytes);
+  } else {
+    Drafts.trackWrite(file.path, file.writeAsBytes(bytes));
+  }
   return Attachment(file.path, '$pastedImageStem.$ext', mime: mime);
 }
 
@@ -160,13 +179,13 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
   final stamp = DateTime.now().microsecondsSinceEpoch;
   final present = [
     for (final a in attachments)
-      if (File(a.path).existsSync()) a,
+      if (await _usable(a.path)) a,
   ];
   if (present.isNotEmpty) await fs.mkdir(dir);
   for (var i = 0; i < attachments.length; i++) {
     final a = attachments[i];
     final file = File(a.path);
-    if (!file.existsSync()) continue;
+    if (!await _usable(a.path)) continue;
     final target = '$dir/${stamp}_${i}_${a.name}';
     cancel?.check();
     onFile?.call(present.length > 1 ? '${a.name} · ${present.indexOf(a) + 1} ${tr('of')} ${present.length}' : a.name);
@@ -175,10 +194,11 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
     } on FileSystemException {
       continue; // unreadable on the phone
     }
-    final length = _fileSize(file);
+    final length = await _fileSize(file);
     files.add((path: target, name: a.name, mime: a.imageMime ?? a.mime, size: length));
     if (a.isImage && length >= 0 && length < 8 * 1024 * 1024) {
-      images.add({'type': 'image', 'data': base64Encode(await file.readAsBytes()), 'mimeType': a.imageMime!});
+      final bytes = await file.readAsBytes();
+      images.add({'type': 'image', 'data': await _base64Data(bytes), 'mimeType': a.imageMime!});
     } else {
       paths.add(target);
     }
@@ -187,9 +207,23 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
   return (text: '$text$note'.trim(), images: images, files: files);
 }
 
-int _fileSize(File file) {
+/// Whether [path] is a readable file, waiting for a background paste write first if one is under way.
+Future<bool> _usable(String path) async {
+  await Drafts.awaitWrite(path);
+  return File(path).exists();
+}
+
+/// Above this size base64 runs in an isolate: a 8 MB photo is a frame's worth of work.
+const _base64InIsolateOver = 256 * 1024;
+
+Future<String> _base64Data(Uint8List bytes) =>
+    bytes.length > _base64InIsolateOver ? compute(_base64Of, bytes) : Future.value(_base64Of(bytes));
+
+String _base64Of(Uint8List bytes) => base64Encode(bytes);
+
+Future<int> _fileSize(File file) async {
   try {
-    return file.lengthSync();
+    return await file.length();
   } catch (_) {
     return -1;
   }
@@ -502,6 +536,20 @@ final rootMessenger = GlobalKey<ScaffoldMessengerState>();
 /// The app window's navigator (MaterialApp's).
 final rootNavigator = GlobalKey<NavigatorState>();
 
+/// Decoded-bitmap cache kept on a low-RAM phone: the default (100 MB, 1000 images) is what a 4 GB phone can spare.
+const _lowRamImageCacheBytes = 32 * 1024 * 1024;
+const _lowRamImageCacheCount = 120;
+
+/// Lowers the image cache on a phone Android calls low-RAM. Runs when the flag arrives (Settings, Appearance can set it
+/// too), and never raises it: the rich default stays for every other phone.
+void applyLowRamImageCache() {
+  if (!Appearance.instance.lowRamDevice) return;
+  final cache = PaintingBinding.instance.imageCache;
+  if (cache.maximumSizeBytes <= _lowRamImageCacheBytes) return;
+  cache.maximumSizeBytes = _lowRamImageCacheBytes;
+  cache.maximumSize = _lowRamImageCacheCount;
+}
+
 /// Covers every screen while Stop and switch waits for the agent to stop, so the wait is visible and nothing else can
 /// be tapped meanwhile; and says it when the agent did not stop in time (the switch then does not happen).
 class StopToSwitchOverlay extends StatefulWidget {
@@ -519,6 +567,9 @@ class _StopToSwitchOverlayState extends State<StopToSwitchOverlay> {
   @override
   void initState() {
     super.initState();
+    // The app's first frame is here: a low-RAM phone gets the smaller image cache from now on.
+    Appearance.instance.addListener(applyLowRamImageCache);
+    applyLowRamImageCache();
     _problems = widget.agent.switchProblems.stream.listen((m) {
       rootMessenger.currentState
         ?..hideCurrentSnackBar()
@@ -528,6 +579,7 @@ class _StopToSwitchOverlayState extends State<StopToSwitchOverlay> {
 
   @override
   void dispose() {
+    Appearance.instance.removeListener(applyLowRamImageCache);
     _problems.cancel();
     super.dispose();
   }

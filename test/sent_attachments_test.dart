@@ -121,4 +121,15 @@ void main() {
     expect(prompt.files, hasLength(1));
     expect(prompt.text, contains('Attached files:'));
   });
+
+  test('a large paste is written in the background and preparePrompt waits for it', () async {
+    final cwd = Directory('${root.path}/proj3')..createSync();
+    final text = 'pasted text\n' * 10000; // over the size written before the call returns
+    final a = pastedAttachment(text);
+    addTearDown(() => File(a.path).parent.deleteSync(recursive: true));
+    // The chip has its path at once; the contents land on disk off the UI thread.
+    final prompt = await preparePrompt('', [a], cwd.path, const LocalFs());
+    expect(prompt.files, hasLength(1));
+    expect(File(prompt.files.single.path).readAsStringSync(), text);
+  });
 }

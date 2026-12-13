@@ -59,6 +59,21 @@ object AgentRuntime {
     }
 
     /**
+     * The V8 old-space cap for this phone. A low-RAM device gets half of its small heap (a 1 GB cap on a 2 GB phone is
+     * most of what the OS will give us, so the host dies with the whole app); a bigger phone keeps the old 1 GB at
+     * most, scaled by what Android says the app may use.
+     */
+    private fun nodeHeapMb(context: Context): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memoryClass = am?.memoryClass ?: 512 // MiB the VM may use; a rough proxy for what the phone can spare
+        return if (am?.isLowRamDevice == true) {
+            (memoryClass / 2).coerceIn(128, 512)
+        } else {
+            (memoryClass * 2).coerceIn(512, 1024)
+        }
+    }
+
+    /**
      * Prepares the on-device toolchain (bundle, symlinks, CA file) and returns
      * the environment every process the app launches should run with: the
      * agent host, and later shells and terminals.
@@ -94,7 +109,7 @@ object AgentRuntime {
             "PI_SKIP_VERSION_CHECK" to "1",
             // GripHub AI Agent sends no telemetry; keep pi's install ping off even if a future version bundles it.
             "PI_TELEMETRY" to "0",
-            "NODE_OPTIONS" to "--max-old-space-size=1024",
+            "NODE_OPTIONS" to "--max-old-space-size=${nodeHeapMb(context)}",
             // The Termux builds look under /data/data/com.termux; point them at ours.
             "GIT_EXEC_PATH" to gitExec.path,
             "GIT_TEMPLATE_DIR" to gitTemplates.path,

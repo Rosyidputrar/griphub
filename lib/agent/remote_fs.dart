@@ -22,6 +22,8 @@ class RemoteFs implements AgentFs {
     required this.phoneCache,
     this.chunkSize = 192 * 1024,
     this.maxRead = 64 * 1024 * 1024,
+    this.cacheKeep = 48,
+    this.cacheMaxBytes = 256 * 1024 * 1024,
     this.waitOnline,
   }) : assert(chunkSize > 0 && chunkSize <= 256 * 1024, 'the host serves at most 256 KB per read');
 
@@ -38,6 +40,12 @@ class RemoteFs implements AgentFs {
 
   /// Refuse to pull a bigger file into memory with [read].
   final int maxRead;
+
+  /// Fetched versions kept under [phoneCache] before the oldest are dropped; a phone has one copy per version.
+  final int cacheKeep;
+
+  /// Total bytes of those versions; the cache is a preview store, not a mirror.
+  final int cacheMaxBytes;
 
   /// Called when the connection to the server drops in the middle of a transfer: resolves once it is back (or throws if
   /// it will not come back). Without it a dropped connection ends the transfer; with it the transfer carries on from
@@ -356,6 +364,54 @@ class RemoteFs implements AgentFs {
 
   final _downloads = <String, Future<String>>{};
 
+  Future<void>? _pruning;
+
+  /// Drops old versions from [phoneCache] (oldest first), so a changing file cannot fill the disk.
+  Future<void> pruneCache() {
+    final running = _pruning;
+    if (running != null) return running;
+    final job = _pruneCache().catchError((Object _) {}).whenComplete(() => _pruning = null);
+    _pruning = job;
+    return job;
+  }
+
+  Future<void> _pruneCache() async {
+    try {
+      final root = Directory('${phoneCache.path}/remote');
+      if (!await root.exists()) return;
+      final versions = <({Directory dir, DateTime at, int bytes})>[];
+      await for (final e in root.list(followLinks: false)) {
+        if (e is! Directory) continue;
+        var bytes = 0;
+        var at = DateTime.fromMillisecondsSinceEpoch(0);
+        try {
+          await for (final f in e.list(followLinks: false)) {
+            if (f is! File) continue;
+            final s = await f.stat();
+            bytes += s.size;
+            if (s.modified.isAfter(at)) at = s.modified;
+          }
+        } catch (_) {
+          continue; // being written or already gone: leave it to the next pass
+        }
+        versions.add((dir: e, at: at, bytes: bytes));
+      }
+      versions.sort((a, b) => a.at.compareTo(b.at)); // oldest first
+      var total = versions.fold<int>(0, (n, v) => n + v.bytes);
+      var count = versions.length;
+      for (final v in versions) {
+        if (count <= cacheKeep && total <= cacheMaxBytes) break;
+        try {
+          await v.dir.delete(recursive: true);
+          total -= v.bytes;
+          count--;
+        } catch (_) {}
+      }
+    } catch (_) {
+      // A cache that cannot be pruned is still a working cache.
+    }
+  }
+
   @override
   Future<String> toPhoneFile(String path, {Progress? onProgress, CancelToken? cancel}) async {
     final st = await _again(() => stat(path));
@@ -392,6 +448,7 @@ class RemoteFs implements AgentFs {
         );
         await sink.close();
         await part.rename(file.path);
+        unawaited(pruneCache()); // keep the cache bounded; this version is the newest, so it stays
         return file.path;
       } catch (_) {
         await sink.close().catchError((Object _) {});

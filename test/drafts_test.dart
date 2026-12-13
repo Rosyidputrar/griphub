@@ -62,7 +62,7 @@ void main() {
     expect(drafts.files('e'), isEmpty);
   });
 
-  test('keeps only the newest 50 drafts', () {
+  test('keeps only the newest 50 drafts', () async {
     for (var i = 0; i < 60; i++) {
       drafts.set('chat$i', 'draft $i');
     }
@@ -70,8 +70,22 @@ void main() {
     expect(drafts.get('chat9'), '');
     expect(drafts.get('chat10'), 'draft 10');
     expect(drafts.get('chat59'), 'draft 59');
-    drafts.flush();
+    await drafts.flush();
     final saved = jsonDecode(File('${root.path}/drafts.json').readAsStringSync()) as Map;
     expect((saved['chat59'] as Map)['text'], 'draft 59');
+  });
+
+  test('a huge draft does not make every save rewrite megabytes', () async {
+    for (var i = 0; i < 20; i++) {
+      drafts.set('big$i', 'x' * (100 * 1024));
+    }
+    await drafts.flush(); // the write itself is off the UI thread
+    final file = File('${root.path}/drafts.json');
+    expect(file.lengthSync(), lessThanOrEqualTo(512 * 1024));
+    final saved = jsonDecode(file.readAsStringSync()) as Map;
+    expect(saved.keys, contains('big19'), reason: 'the newest drafts stay');
+    expect(saved.keys, isNot(contains('big0')), reason: 'the oldest are dropped to fit');
+    // In memory nothing is lost: only what is written is bounded.
+    expect(drafts.get('big0'), hasLength(100 * 1024));
   });
 }

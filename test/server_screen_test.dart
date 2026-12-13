@@ -206,6 +206,28 @@ void main() {
       expect(find.text('Reconnect'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
+
+    testWidgets('keeps the countdown timer only while a retry is scheduled', (tester) async {
+      configure(saved: true, active: true);
+      await show(tester, ConnectionBanner(agent: agent));
+      // Offline without a countdown: no timer may be left running (the test would fail on a pending timer).
+      agent.client.connection.value = const Connection(LinkState.offline);
+      await tester.pump();
+      expect(find.text('Not connected to the server'), findsOneWidget);
+
+      // With one, the countdown ticks; dropping it stops the timer again.
+      agent.client.connection.value = Connection(
+        LinkState.reconnecting,
+        attempt: 2,
+        retryAt: DateTime.now().add(const Duration(seconds: 5)),
+      );
+      await tester.pump();
+      expect(find.textContaining('Reconnecting to the server · '), findsOneWidget);
+      agent.client.connection.value = const Connection(LinkState.offline);
+      await tester.pump();
+      expect(find.text('Not connected to the server'), findsOneWidget);
+      // Left mounted on purpose: the test fails if the 1 s timer is still pending.
+    });
   });
 
   group('ServerUpdateBanner', () {
