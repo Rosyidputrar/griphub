@@ -28,6 +28,19 @@ const tree = [
 	{ id: "n2", text: "Pesan rahasia dari Budi", x: 40, y: 400, w: 900, h: 80 },
 ];
 
+test("rebuilding the same chat keeps the screen companion on it", async (t) => {
+	const h = await host(t, { MOCK_TEXT: "Ketuk Transfer.\nSOROT: #n1" });
+	await h.call("new_session", { chatMode: "chat" });
+	await h.call("set_model", { provider: "griphub", model: "gemini-3.8-flash" });
+	await h.call("companion_start");
+	// Turning the picture tool on or off rebuilds the open chat. It is the same chat, not another one.
+	await h.call("settings_set", { settings: { imageAgentTool: false } });
+	const done = h.records.length;
+	await h.call("companion_turn", { text: "Lanjut", frame, tree });
+	await h.until((r) => r.type === "agent_done" && h.records.indexOf(r) >= done && !r.retrying, 30_000, "the step");
+	assert.ok(!h.records.some((r) => r.type === "companion" && r.event === "stop"), "the companion was not stopped by the rebuild");
+});
+
 test("a step: the model sees this screen once; the chat's file keeps neither the picture nor the screen's text", async (t) => {
 	const h = await host(t, { MOCK_TEXT: "Ketuk tombol Transfer di bawah.\nSOROT: #n1" });
 	await h.call("new_session", { chatMode: "chat" });
