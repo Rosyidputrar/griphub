@@ -22,7 +22,7 @@
 
 <main class="narrow doc">
   <h1>Privacy Policy</h1>
-  <p class="updated">Effective 28 October 2026 · App: GripHub (id.griphub.agent)</p>
+  <p class="updated">Effective 13 December 2026 · App: GripHub (id.griphub.agent)</p>
   <nav class="lang" aria-label="Language">
     <a href="#english" aria-current="true">English</a>
     <a href="#indonesia">Bahasa Indonesia</a>
@@ -31,7 +31,7 @@
   <!-- ============================== ENGLISH ============================== -->
   <section id="english" lang="en">
     <div class="summary">
-      <p><strong>In short:</strong> GripHub runs on your phone. The app developer does not collect, receive, sell or share any of your data, runs no server of his own, and includes no ads, analytics, trackers or crash reporters. Data leaves your phone when you chat — every chat goes to the built-in AI provider, GripHub Router (griphubrouter.web.id) — or when you connect another service (GitHub, Vercel, your own servers) or ask the agent to use the internet, and it goes directly to that service. If you choose server mode, the agent runs on a server of your own instead of your phone; the developer still runs no server and receives nothing.</p>
+      <p><strong>In short:</strong> GripHub runs on your phone. The app developer does not collect, receive, sell or share any of your data, runs no server of his own, and includes no ads, analytics, trackers or crash reporters. Data leaves your phone when you chat — every chat goes to the built-in AI provider, GripHub Router (griphubrouter.web.id) — or when you connect another service (GitHub, Vercel, your own servers) or ask the agent to use the internet, and it goes directly to that service. A GitHub build also asks GitHub's public releases API whether a newer version exists; that request carries only the app version and never a chat, file or account. If you choose server mode, the agent runs on a server of your own instead of your phone; the developer still runs no server and receives nothing.</p>
     </div>
 
     <h2>Who we are</h2>
@@ -69,6 +69,7 @@
           <tr><td>GripHub Router — your account usage</td><td>When the app starts, when you open Usage, and at most once a minute while a daily budget is set</td><td>Your GripHub API key, to read your balance, credits charged per model and per request, current prices and the model list. The app keeps only these billing figures on your phone; your account email, name and payment history are not stored.</td></tr>
           <tr><td>Another AI provider you add (custom provider)</td><td>When you chat with a model from that provider</td><td>Your messages, attached images and files, and the context the agent reads while working, such as file contents and command output. Also your API key or sign-in token.</td></tr>
           <tr><td>GitHub</td><td>When you sign in and use git or GitHub features</td><td>Device-code sign-in, then API requests and git traffic for the repositories, issues, pull requests and Actions runs you work with.</td></tr>
+          <tr><td>GitHub releases API (api.github.com)</td><td>When a GitHub build checks for an update: at start, every few hours, and when you tap Check for updates</td><td>Only the app version in the request's User-Agent (GripHub/&lt;version&gt;) and the public release it asks for. No chat, file, account or device identifier is sent. Google Play builds do not check.</td></tr>
           <tr><td>Vercel</td><td>When you connect Vercel and deploy</td><td>Your token and the project files you deploy.</td></tr>
           <tr><td>Your SSH servers</td><td>When you connect or deploy over SSH</td><td>Your SSH key authentication and the files or commands you send.</td></tr>
           <tr><td>Web search (DuckDuckGo, Brave Search, or Tavily/Brave API if you add a key) and websites</td><td>When the agent searches or reads a web page</td><td>The search query or page address the agent requests.</td></tr>
@@ -115,10 +116,10 @@
   <!-- ============================== INDONESIA ============================== -->
   <section id="indonesia" lang="id">
     <h1 style="margin-top: 72px">Kebijakan Privasi</h1>
-    <p class="updated">Berlaku 28 Oktober 2026 · Aplikasi: GripHub (id.griphub.agent)</p>
+    <p class="updated">Berlaku 13 Desember 2026 · Aplikasi: GripHub (id.griphub.agent)</p>
 
     <div class="summary">
-      <p><strong>Singkatnya:</strong> GripHub berjalan di HP kamu. Developer aplikasi tidak mengumpulkan, menerima, menjual, atau membagikan data kamu, tidak menjalankan server sendiri, dan tidak menyertakan iklan, analitik, pelacak, atau pelaporan crash. Data keluar dari HP kamu saat kamu chat — setiap chat dikirim ke penyedia AI bawaan, GripHub Router (griphubrouter.web.id) — atau saat kamu menghubungkan layanan lain (GitHub, Vercel, server kamu sendiri) atau meminta agent memakai internet, dan data itu langsung dikirim ke layanan tersebut. Jika kamu memilih mode server, agent berjalan di server milik kamu sendiri, bukan di HP; developer tetap tidak menjalankan server dan tidak menerima apa pun.</p>
+      <p><strong>Singkatnya:</strong> GripHub berjalan di HP kamu. Developer aplikasi tidak mengumpulkan, menerima, menjual, atau membagikan data kamu, tidak menjalankan server sendiri, dan tidak menyertakan iklan, analitik, pelacak, atau pelaporan crash. Data keluar dari HP kamu saat kamu chat — setiap chat dikirim ke penyedia AI bawaan, GripHub Router (griphubrouter.web.id) — atau saat kamu menghubungkan layanan lain (GitHub, Vercel, server kamu sendiri) atau meminta agent memakai internet, dan data itu langsung dikirim ke layanan tersebut. Build GitHub juga menanyakan API rilis publik GitHub apakah ada versi lebih baru; permintaan itu hanya membawa versi aplikasi, tidak pernah chat, file, atau akun. Jika kamu memilih mode server, agent berjalan di server milik kamu sendiri, bukan di HP; developer tetap tidak menjalankan server dan tidak menerima apa pun.</p>
     </div>
 
     <h2>Tentang kami</h2>
@@ -156,6 +157,7 @@
           <tr><td>GripHub Router — pemakaian akun kamu</td><td>Saat aplikasi dibuka, saat kamu membuka Pemakaian, dan paling sering sekali per menit jika budget harian diaktifkan</td><td>API key GripHub kamu, untuk membaca saldo, kredit yang ditagih per model dan per request, harga terkini, dan daftar model. Aplikasi hanya menyimpan angka tagihan ini di HP kamu; email, nama, dan riwayat pembayaran akun tidak disimpan.</td></tr>
           <tr><td>Penyedia AI lain yang kamu tambahkan (provider kustom)</td><td>Saat kamu chat dengan model dari penyedia itu</td><td>Pesan kamu, gambar dan file yang dilampirkan, serta konteks yang dibaca agent saat bekerja, seperti isi file dan output perintah. Juga API key atau token login kamu.</td></tr>
           <tr><td>GitHub</td><td>Saat kamu login dan memakai fitur git atau GitHub</td><td>Login dengan kode perangkat, lalu permintaan API dan lalu lintas git untuk repositori, issue, pull request, dan GitHub Actions yang kamu pakai.</td></tr>
+          <tr><td>API rilis GitHub (api.github.com)</td><td>Saat build GitHub memeriksa update: ketika aplikasi dibuka, setiap beberapa jam, dan saat kamu menekan Periksa update</td><td>Hanya versi aplikasi di User-Agent permintaan (GripHub/&lt;versi&gt;) dan rilis publik yang ditanyakan. Tidak ada chat, file, akun, atau pengenal perangkat yang dikirim. Build Google Play tidak memeriksa.</td></tr>
           <tr><td>Vercel</td><td>Saat kamu menghubungkan Vercel dan deploy</td><td>Token kamu dan file project yang kamu deploy.</td></tr>
           <tr><td>Server SSH kamu</td><td>Saat kamu terhubung atau deploy lewat SSH</td><td>Autentikasi kunci SSH kamu dan file atau perintah yang kamu kirim.</td></tr>
           <tr><td>Pencarian web (DuckDuckGo, Brave Search, atau API Tavily/Brave jika kamu menambahkan key) dan situs web</td><td>Saat agent mencari atau membaca halaman web</td><td>Kata kunci pencarian atau alamat halaman yang diminta agent.</td></tr>

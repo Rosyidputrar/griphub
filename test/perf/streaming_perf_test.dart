@@ -4,7 +4,16 @@
 // early in a 30 KB HTML file and at its end; that cost must not grow with the
 // file (it used to: the whole file was re-parsed, re-highlighted and laid out
 // on every frame).
+//
+// QA-08: the wall-clock assertion is opt-in. CI machines vary too much for a
+// Stopwatch threshold to be a meaningful gate; the functional half of the file
+// still runs everywhere. Set GRIPHUB_PERF=1 (or pass --run-skipped after a
+// deliberate local measurement) to include it.
+@Tags(['perf'])
+library;
+
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +22,9 @@ import 'package:griphub_agent/ui/code_view.dart';
 import 'package:griphub_agent/ui/message_views.dart';
 
 import '../golden/harness.dart';
+
+/// Wall-clock measurements only run when asked for: see the header comment.
+final bool _wallClockPerf = Platform.environment['GRIPHUB_PERF'] == '1';
 
 String _html(int kb) {
   final b = StringBuffer('<!doctype html>\n<html lang="id">\n<head>\n<style>\n');
@@ -85,7 +97,7 @@ void main() {
     print('PERF tool card rebuild per frame: ${at.entries.map((e) => '${e.key} KB ${(e.value.inMicroseconds / 1000).toStringAsFixed(1)} ms').join(', ')}');
     // Before: 38 ms at 2 KB, 173 ms at 30 KB. Debug-mode numbers; release builds are several times faster.
     expect(at[30]!.inMicroseconds, lessThan(at[2]!.inMicroseconds * 2 + 5000));
-  });
+  }, skip: !_wallClockPerf);
 
   testWidgets('while writing, the card shows the newest lines with their real numbers; all of it once written', (
     tester,

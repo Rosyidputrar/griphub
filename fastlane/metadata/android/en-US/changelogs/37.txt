@@ -1,0 +1,2 @@
+- Open-source licenses page in Settings → About, with credits for everything bundled in the APK
+- Privacy policy now describes the GitHub update check (app version only, never chat content)

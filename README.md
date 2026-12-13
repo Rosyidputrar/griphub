@@ -110,6 +110,34 @@ updates, and on its own every few hours). The APK is downloaded by Android's dow
 cancelled at any time. The release's SHA-256 digest is required: an update without one, or not served over HTTPS,
 is refused, and the digest is checked before the installer opens.
 
+## Tests
+
+`flutter analyze --no-fatal-infos` and `flutter test` are the gate; `release.yml` runs both before it builds, and
+`test.yml` runs them for pull requests. The suites cover the updater's release/ABI/digest parsing and every update
+sheet state, the app-lock gate, the release documents and store metadata, i18n completeness, and Flutter's Android
+tap-target and text-contrast guidelines on Settings, Chat and Home.
+
+- Wall-clock performance measurements are opt-in: `GRIPHUB_PERF=1 flutter test test/perf/streaming_perf_test.dart`.
+  They are tagged `perf` (see `dart_test.yaml`) so a slow CI machine cannot fail the normal suite.
+- Goldens are refreshed with `UPDATE_GOLDENS=1 flutter test test/golden` when a screen changes on purpose.
+- The Kotlin security boundary (`SecureKey.kt`, `Updater.kt`) has no instrumented Android test harness in this
+  checkout; `test/android_security_contract_test.dart` checks the shipped source invariants instead. Running real
+  instrumentation needs the Android SDK, a Gradle test task and an emulator, and remains the known gap (QA-06).
+
+## Dependencies
+
+`.github/dependabot.yml` checks pub, the agent's npm tree and the pinned GitHub Actions weekly. `flutter pub outdated`
+and `npm audit` in `agent/` remain the manual review before a release.
+
+A few pub packages are old but have no advisory in OSV as of this audit: `highlight` 0.7.0 (last published 2021),
+`re_highlight` 0.0.3, `xterm` 4.0.0 and the transitive `zmodem` 0.0.6. They are pinned by `re_editor`/`highlight`;
+upgrade them together when those packages allow it.
+
+`file_picker` is locked at 13.1.0. The upstream repository moved from `miguelpruivo` to `vicajilau` in 13.0.0 and
+the publisher is now `victorcarreras.dev`; its platform packages were split into `android_file_picker` /
+`windows_file_picker` already in 12.0.0 (the unrelated `file_picker_android` package is not this implementation).
+The lock's SHA-256 matches pub.dev's archive, but review the publisher and diff before a major upgrade.
+
 ## Layout
 
 | Path | What it is |

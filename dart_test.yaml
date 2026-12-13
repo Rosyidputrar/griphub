@@ -1,0 +1,4 @@
+# Test tags. `perf` marks wall-clock measurements that are opt-in (GRIPHUB_PERF=1); other tests in the same file
+# still run. Declared here so `flutter test` does not warn about an unknown tag.
+tags:
+  perf:

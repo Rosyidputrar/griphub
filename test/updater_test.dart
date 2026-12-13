@@ -63,7 +63,59 @@ void main() {
     );
     expect(parseRelease(_releaseJson(), abis: const ['x86_64'], repo: 'owner/repo'), isNull);
   });
+
+  test('pickReleaseAsset prefers the phone\'s own ABI, in the order the phone lists them', () {
+    final assets = <Map>[
+      _asset('griphub-universal.apk'),
+      _asset('griphub-armeabi-v7a.apk'),
+      _asset('griphub-arm64-v8a.apk'),
+      _asset('griphub-x86_64.apk'),
+      _asset('notes.txt'),
+    ];
+    // arm64 wins even though universal and other ABIs come first in the release.
+    expect(pickReleaseAsset(assets, const ['arm64-v8a'])!['name'], 'griphub-arm64-v8a.apk');
+    // A phone that reports several ABIs gets the first one the release has.
+    expect(pickReleaseAsset(assets, const ['x86_64', 'arm64-v8a'])!['name'], 'griphub-x86_64.apk');
+    expect(pickReleaseAsset(assets, const ['riscv64'])!['name'], 'griphub-universal.apk');
+    expect(pickReleaseAsset(assets, const ['riscv64']), isNotNull, reason: 'universal is the fallback');
+    expect(pickReleaseAsset(const <Map>[], const ['arm64-v8a']), isNull);
+    expect(pickReleaseAsset([_asset('notes.txt')], const ['arm64-v8a']), isNull, reason: 'only .apk assets count');
+  });
+
+  test('parseRelease takes the digest without its prefix, lowercased, and trims the notes', () {
+    final release = parseRelease(_releaseJson(digest: 'sha256:AbCdEf'), abis: const ['arm64-v8a'], repo: 'owner/repo');
+    expect(release!.sha256, 'abcdef');
+    expect(release.version, '1.0.138', reason: 'the v prefix is dropped');
+    expect(release.notes, 'Notes');
+    expect(release.publishedAt, DateTime.utc(2026, 1, 2, 3, 4, 5));
+  });
+
+  test('parseRelease refuses an empty digest, not only a missing one', () {
+    expect(
+      () => parseRelease(_releaseJson(digest: 'sha256:'), abis: const ['arm64-v8a'], repo: 'owner/repo'),
+      throwsFormatException,
+    );
+  });
+
+  test('UpdateDownload names every paused and failed reason the Android side sends', () {
+    expect(UpdateDownload({'status': 'paused', 'reason': 1}).reasonText, 'Retrying shortly');
+    expect(UpdateDownload({'status': 'paused', 'reason': 3}).reasonText, 'Waiting for Wi-Fi');
+    expect(UpdateDownload({'status': 'paused', 'reason': 99}).reasonText, 'Paused');
+    expect(UpdateDownload({'status': 'failed', 'reason': 1008}).reasonText, 'The download could not be resumed');
+    expect(UpdateDownload({'status': 'failed', 'reason': 1004}).reasonText, 'The connection was interrupted');
+    expect(UpdateDownload({'status': 'failed', 'reason': 999}).reasonText, 'The download failed');
+    expect(UpdateDownload({'status': 'done'}).reasonText, isNull);
+    expect(UpdateDownload({'status': 'running', 'downloaded': 200, 'total': 200}).progress, 1.0);
+    expect(UpdateDownload({'status': 'running', 'downloaded': 200}).progress, isNull);
+  });
 }
+
+Map<String, dynamic> _asset(String name) => {
+  'name': name,
+  'browser_download_url': 'https://example.test/$name',
+  'size': 1,
+  'digest': 'sha256:abcd',
+};
 
 Map<String, dynamic> _releaseJson({Object? digest = 'sha256:ABCD', String url = 'https://example.test/apk'}) => {
   'tag_name': 'v1.0.138',
