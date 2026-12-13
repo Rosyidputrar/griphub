@@ -10,7 +10,12 @@ import android.service.quicksettings.TileService
 import android.widget.RemoteViews
 
 private fun launchIntent(context: Context, action: String) =
-    Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    Intent(context, MainActivity::class.java)
+        .setAction(action)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        // The launcher/SystemUI sends these, not us: the per-install token lets BridgeActivity accept the internal
+        // action without trusting the caller's package.
+        .putExtra(Notifications.EXTRA_TOKEN, Notifications.token(context))
 
 /** Home-screen widget: start a chat or talk to pi. */
 class QuickWidget : AppWidgetProvider() {

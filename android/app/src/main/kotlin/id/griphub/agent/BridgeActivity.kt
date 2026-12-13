@@ -417,15 +417,18 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                     // Screen companion (Companion.kt, Fitur 5): Android's own consent every session, frames only on request,
                     // a highlight that takes no touches, and the optional read-only accessibility tree.
                     "companionStart" -> {
-                        // Already on: the session that runs stays (a second consent would tear it down from under it).
-                        if (ScreenCompanion.active) {
+                        // The Play build leaves the screen companion (and its mediaProjection service) out.
+                        if (!declares(Manifest.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION)) {
+                            result.success(false)
+                        } else if (ScreenCompanion.active) {
+                            // Already on: the session that runs stays (a second consent would tear it down from under it).
                             result.success(true)
-                            return@setMethodCallHandler
+                        } else {
+                            pendingCompanion?.success(false)
+                            pendingCompanion = result
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(ScreenCompanion.consentIntent(this), COMPANION_REQUEST)
                         }
-                        pendingCompanion?.success(false)
-                        pendingCompanion = result
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(ScreenCompanion.consentIntent(this), COMPANION_REQUEST)
                     }
                     "companionActive" -> result.success(ScreenCompanion.active)
                     // The panel steps out of the picture while the frame is taken (else the model mostly sees GripHub):
@@ -519,9 +522,11 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
 
     open fun handleIntent(intent: Intent?) {
         val launch: Map<String, Any?> = when (intent?.action) {
-            MainActivity.ACTION_NEW_CHAT -> mapOf("action" to "new_chat")
-            MainActivity.ACTION_VOICE -> mapOf("action" to "voice")
-            MainActivity.ACTION_UPDATE -> mapOf("action" to "update")
+            // Internal actions (shortcuts, widget, tile, notifications) only: another app cannot ask the app to open
+            // a new chat, listen, or show the update sheet.
+            MainActivity.ACTION_NEW_CHAT -> if (internalAction(intent)) mapOf("action" to "new_chat") else return
+            MainActivity.ACTION_VOICE -> if (internalAction(intent)) mapOf("action" to "voice") else return
+            MainActivity.ACTION_UPDATE -> if (internalAction(intent)) mapOf("action" to "update") else return
             MainActivity.ACTION_OPEN -> Notifications.launchOf(this, intent) ?: return
             // "Tanya GripHub" without the panel (it may not show over other apps): the selection in a new chat.
             Intent.ACTION_PROCESS_TEXT -> mapOf(
@@ -554,6 +559,16 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
             else -> return
         }
         launch(launch)
+    }
+
+    /**
+     * Whether an internal action may run: from our own components, or with the per-install token that Shortcuts.kt
+     * attaches to widget/tile/shortcut intents (the launcher or SystemUI may be the caller, so package alone is not
+     * enough). Nothing else can ask for it.
+     */
+    private fun internalAction(intent: Intent): Boolean {
+        val token = intent.getStringExtra(Notifications.EXTRA_TOKEN)
+        return callingPackage == packageName || (token != null && token == Notifications.token(this))
     }
 
     /** A launch that became ready after this window showed: queued, and announced now when this window is the one up. */
@@ -648,12 +663,17 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
         null
     }
 
+    /** Whether this build's merged manifest declares [permission] (the Play build omits the full-only features). */
+    private fun declares(permission: String): Boolean {
+        @Suppress("DEPRECATION")
+        val info = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+        return info.requestedPermissions?.contains(permission) == true
+    }
+
     /** The Play build removes MANAGE_EXTERNAL_STORAGE from its manifest; the GitHub build keeps it. */
     private fun storageAccessDeclared(): Boolean {
         if (Build.VERSION.SDK_INT < 30) return true
-        @Suppress("DEPRECATION")
-        val info = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
-        return info.requestedPermissions?.contains(Manifest.permission.MANAGE_EXTERNAL_STORAGE) == true
+        return declares(Manifest.permission.MANAGE_EXTERNAL_STORAGE)
     }
 
     private fun hasStorageAccess(): Boolean =
