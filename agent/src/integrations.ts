@@ -6,9 +6,9 @@
  * shell can use them too (git push, curl the GitHub API, deploy).
  */
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { Cloudflare, type CloudflareAccount } from "./cloudflare.js";
@@ -27,6 +27,11 @@ export interface SshHost {
 	user: string;
 	/** Default remote directory for deploys. */
 	path?: string;
+	/**
+	 * The host's public key (the `ssh-ed25519 AAAA…` line), read from the host when it was saved and written to
+	 * ~/.ssh/griphub_known_hosts. Absent only for a host saved before keys were pinned; it is read on its next use.
+	 */
+	hostKey?: string;
 }
 
 /**
@@ -283,6 +288,8 @@ export interface IntegrationsOptions {
 	server?: boolean;
 	/** On a server: the `box` launcher when the rootless container is set up, else null (commands run on the server). */
 	boxScript?: () => string | null;
+	/** Test hook: the host's public key line for host:port (the default runs ssh-keyscan over the network). */
+	sshKeyscan?: (host: string, port: number) => Promise<string | null>;
 }
 
 /** Optional build-time override for the GitHub OAuth App Client ID (device flow enabled). Public by design; no secret is used. Empty means not configured. */
@@ -366,6 +373,28 @@ export class Integrations {
 		this.store = { sshHosts: [], ...readSecureJson<Partial<Store>>(this.file, {}, (v) => isObject(v) && (v.sshHosts === undefined || Array.isArray(v.sshHosts))) };
 		this.exportEnv();
 		this.applySettings();
+		this.removeLegacyGitHeader();
+	}
+
+	/**
+	 * A version before SECR-03 wrote the Basic header into ~/.gitconfig. Startup clears it (the header now comes from
+	 * the environment, from the store), so an upgrade does not leave the old copy on disk until the next sign-in.
+	 */
+	private removeLegacyGitHeader() {
+		const file = join(this.home, ".gitconfig");
+		if (!existsSync(file)) return;
+		try {
+			// Only pay for git when the old header is actually there (it is named in the [http "https://github.com/"] section).
+			if (!/^\s*extraheader\s*=/m.test(readFileSync(file, "utf8"))) return;
+			// Synchronous: a fire-and-forget git next to a sign-in would race it for the config lock.
+			spawnSync("git", ["config", "--global", "--unset-all", "http.https://github.com/.extraheader"], {
+				cwd: this.home,
+				stdio: "ignore",
+				timeout: 10_000,
+			});
+		} catch {
+			// No readable config, or git is not there to ask: the next sign-in clears it instead.
+		}
 	}
 
 	get settings(): AppSettings {
@@ -574,6 +603,19 @@ export class Integrations {
 			if (gh) process.env[key] = gh;
 			else delete process.env[key];
 		}
+		// Git's auth header, for this process and the shells it starts: git reads GIT_CONFIG_* as extra settings, so
+		// `git clone`/`git push` on github.com sign in without a copy of the token in ~/.gitconfig (SECR-03). A
+		// credential helper is no use here: it runs through git's compiled-in shell path, which Android git lacks.
+		const headerKey = "http.https://github.com/.extraheader";
+		if (gh) {
+			process.env.GIT_CONFIG_COUNT = "1";
+			process.env.GIT_CONFIG_KEY_0 = headerKey;
+			process.env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${Buffer.from(`x-access-token:${gh}`).toString("base64")}`;
+		} else {
+			delete process.env.GIT_CONFIG_COUNT;
+			delete process.env.GIT_CONFIG_KEY_0;
+			delete process.env.GIT_CONFIG_VALUE_0;
+		}
 		if (this.store.vercel) process.env.VERCEL_TOKEN = this.store.vercel.token;
 		else delete process.env.VERCEL_TOKEN;
 		// What wrangler reads, so the agent can use it without logging in.
@@ -594,7 +636,11 @@ export class Integrations {
 			github: github ? { login: github.login, name: github.name, avatarUrl: github.avatarUrl, expired: !!github.expired } : null,
 			vercel: vercel ? { username: vercel.username } : null,
 			cloudflare: cloudflare ? { accounts: cloudflare.accounts, accountId: cloudflare.accountId } : null,
-			ssh: { publicKey: existsSync(pub) ? readFileSync(pub, "utf8").trim() : null, hosts: sshHosts },
+			ssh: {
+				publicKey: existsSync(pub) ? readFileSync(pub, "utf8").trim() : null,
+				// The fingerprint the app shows for a host, so the user can compare it with what the server prints.
+				hosts: sshHosts.map((h) => ({ ...h, fingerprint: h.hostKey ? sshFingerprint(h.hostKey) : null })),
+			},
 		};
 	}
 
@@ -959,17 +1005,16 @@ export class Integrations {
 	}
 
 	/**
-	 * Commit identity plus an auth header for github.com. A header rather than
-	 * a credential helper: helpers run through git's compiled-in shell path,
-	 * which does not exist on Android.
+	 * Commit identity in the global config, and no credential in it. The auth header used to be written there too
+	 * (SECR-03), which left the base64 token in a plain file for as long as the sign-in lasted. It now rides in
+	 * GIT_CONFIG_COUNT/_KEY_/_VALUE_ in the environment (see exportEnv), where the agent's shell inherits it and the
+	 * encrypted store is the only copy on disk. The `--unset-all` clears a header an older version wrote.
 	 */
 	private async configureGit() {
 		const gh = this.store.github;
 		const key = "http.https://github.com/.extraheader";
 		await run("git", ["config", "--global", "--unset-all", key], { cwd: this.home }).catch(() => {});
 		if (!gh) return;
-		const basic = Buffer.from(`x-access-token:${gh.token}`).toString("base64");
-		await run("git", ["config", "--global", "--add", key, `Authorization: Basic ${basic}`], { cwd: this.home });
 		await run("git", ["config", "--global", "user.name", gh.name ?? gh.login], { cwd: this.home });
 		await run("git", ["config", "--global", "user.email", gh.email], { cwd: this.home });
 		await run("git", ["config", "--global", "init.defaultBranch", "main"], { cwd: this.home });
@@ -1091,15 +1136,26 @@ export class Integrations {
 	// SSH
 
 	async sshKey() {
-		const key = join(this.home, ".ssh", "id_ed25519");
-		mkdirSync(join(this.home, ".ssh"), { recursive: true, mode: 0o700 });
+		const dir = join(this.home, ".ssh");
+		const key = join(dir, "id_ed25519");
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		chmodSync(dir, 0o700);
 		if (!existsSync(key)) {
+			// No passphrase: the agent's ssh runs with BatchMode (no terminal, nothing to type one into), and this is a
+			// key of the app's own for deploys, not the user's personal key. App-private storage and 0600 are its
+			// protection; the Keystore wraps the account tokens, not this file (see SECR-04 in the audit).
 			await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "griphub", "-f", key], { cwd: this.home });
 		}
+		chmodSync(key, 0o600);
 		return readFileSync(`${key}.pub`, "utf8").trim();
 	}
 
-	saveSshHost(host: Partial<SshHost>) {
+	/**
+	 * Saves a host and pins its key. The key is read from the host first: without it the entry is not saved and the
+	 * caller gets a plain error, because the alternative (`StrictHostKeyChecking accept-new`) would trust whatever
+	 * answered first (NET-05).
+	 */
+	async saveSshHost(host: Partial<SshHost>, log?: Log) {
 		const hostname = (host.host ?? "").trim();
 		const user = (host.user ?? "").trim();
 		if (!hostname || !user) throw new Error("Host and user are required");
@@ -1118,19 +1174,29 @@ export class Integrations {
 		if (!Number.isInteger(port) || port < 1 || port > 65535) {
 			throw new Error("The port must be a whole number from 1 to 65535");
 		}
+		const id = host.id ?? randomUUID();
+		const previous = this.store.sshHosts.find((h) => h.id === id);
+		// The key belongs to an address. Editing the name or the deploy folder keeps the pinned key; another
+		// address or port is read afresh, never inherited from the old one.
+		const hostKey =
+			previous?.host === hostname && previous?.port === port && previous.hostKey
+				? previous.hostKey
+				: await this.scanHostKey(hostname, port, user);
 		const entry: SshHost = {
-			id: host.id ?? randomUUID(),
+			id,
 			name: sanitizeAlias(host.name || hostname),
 			host: hostname,
 			port,
 			user,
 			path: host.path?.trim() || undefined,
+			hostKey,
 		};
 		const i = this.store.sshHosts.findIndex((h) => h.id === entry.id);
 		if (i >= 0) this.store.sshHosts[i] = entry;
 		else this.store.sshHosts.push(entry);
 		this.save();
 		this.writeSshConfig();
+		log?.(`Pinned the SSH host key of ${hostname}:${port}: ${sshFingerprint(hostKey)}`);
 		return this.summary();
 	}
 
@@ -1139,6 +1205,104 @@ export class Integrations {
 		this.save();
 		this.writeSshConfig();
 		return this.summary();
+	}
+
+	/** A pinned known_hosts of the app's own, so the user's file (and a global one) cannot vouch for another key. */
+	private get knownHostsFile() {
+		return join(this.home, ".ssh", "griphub_known_hosts");
+	}
+
+	/** The known_hosts name of a host: ssh brackets an address that is not on port 22. */
+	private static knownHostsName(h: SshHost) {
+		return h.port === 22 ? h.host : `[${h.host}]:${h.port}`;
+	}
+
+	/**
+	 * Reads the public host key of user@host:port. There is no out-of-band key for a host typed by hand, so the first
+	 * read is trust-on-first-use: the fingerprint goes to the log and the summary for the user to compare, and after
+	 * that a different key is refused (StrictHostKeyChecking yes), which is what accept-new in the config never did.
+	 */
+	private async scanHostKey(host: string, port: number, user: string): Promise<string> {
+		const failed = `Could not read the SSH host key of ${host}:${port}, so the host was not saved. Check the address and the port, that sshd is running there, and try again.`;
+		if (this.options.sshKeyscan) {
+			const key = await this.options.sshKeyscan(host, port);
+			if (!key || !SSH_KEY_LINE.test(key.trim())) throw new Error(failed);
+			return key.trim();
+		}
+		const pick = (text: string): string | null => {
+			// Only the key type and key are used: the name ssh writes may be hashed or bracketed.
+			let best: string | null = null;
+			for (const line of text.split(/\r?\n/)) {
+				if (!line || line.startsWith("#")) continue;
+				const parts = line.trim().split(/\s+/);
+				if (parts.length < 3) continue;
+				const candidate = `${parts[1]} ${parts[2]}`;
+				if (!SSH_KEY_LINE.test(candidate)) continue;
+				const rank = SSH_KEY_RANK.indexOf(parts[1]);
+				if (rank < 0) continue;
+				const bestRank = best ? SSH_KEY_RANK.indexOf(best.split(" ")[0]) : Number.MAX_SAFE_INTEGER;
+				if (rank < bestRank) best = candidate;
+			}
+			return best;
+		};
+		// ssh-keyscan where the platform has it (a desktop); the Android bundle does not carry it.
+		try {
+			const out = await run("ssh-keyscan", ["-T", "10", "-p", String(port), "-t", "ed25519,ecdsa,rsa", host], {
+				cwd: this.home,
+				timeoutMs: 30_000,
+			});
+			const key = pick(out);
+			if (key) return key;
+		} catch {
+			// Not there, or the host did not answer it: ssh itself is the fallback below.
+		}
+		// The app's ssh writes the key it meets into a scratch known_hosts, and the key is pinned below. A failed
+		// sign-in is fine: the host key is written before auth. accept-new appears only in this scratch file, never
+		// in the config that later runs with StrictHostKeyChecking yes.
+		const scratch = mkdtempSync(join(tmpdir(), "griphub-hostkey-"));
+		try {
+			const file = join(scratch, "known_hosts");
+			await run(
+				"ssh",
+				[
+					"-T",
+					"-p",
+					String(port),
+					"-o",
+					"BatchMode=yes",
+					"-o",
+					"StrictHostKeyChecking=accept-new",
+					"-o",
+					`UserKnownHostsFile=${file}`,
+					"-o",
+					"GlobalKnownHostsFile=/dev/null",
+					"-o",
+					"PasswordAuthentication=no",
+					"-o",
+					"KbdInteractiveAuthentication=no",
+					"-o",
+					"ConnectTimeout=10",
+					`${user}@${host}`,
+					"true",
+				],
+				{ cwd: this.home, timeoutMs: 30_000 },
+			).catch(() => "");
+			const key = existsSync(file) ? pick(readFileSync(file, "utf8")) : null;
+			if (key) return key;
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+		throw new Error(failed);
+	}
+
+	/** Reads and pins the key of a host saved before keys were pinned (or one restored from an old backup). */
+	private async ensureHostKey(h: SshHost, log?: Log): Promise<string> {
+		if (h.hostKey) return h.hostKey;
+		h.hostKey = await this.scanHostKey(h.host, h.port, h.user);
+		this.save();
+		this.writeSshConfig();
+		log?.(`Pinned the SSH host key of ${h.host}:${h.port}: ${sshFingerprint(h.hostKey)}`);
+		return h.hostKey;
 	}
 
 	/** Saved hosts become aliases in ~/.ssh/config so `ssh <name>` just works. */
@@ -1151,17 +1315,29 @@ export class Integrations {
 		const b = current.indexOf(end);
 		if (a >= 0 && b > a) current = current.slice(0, a) + current.slice(b + end.length);
 		const key = join(this.home, ".ssh", "id_ed25519");
+		const knownHosts = this.knownHostsFile;
 		const blocks = this.store.sshHosts.map(
 			(h) =>
-				`Host ${h.name}\n  HostName ${h.host}\n  User ${h.user}\n  Port ${h.port}\n  IdentityFile ${key}\n  UserKnownHostsFile ${join(this.home, ".ssh", "known_hosts")}\n  StrictHostKeyChecking accept-new\n`,
+				`Host ${h.name}\n  HostName ${h.host}\n  User ${h.user}\n  Port ${h.port}\n  IdentityFile ${key}\n  UserKnownHostsFile "${knownHosts}"\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n`,
 		);
 		const managed = blocks.length ? `${begin}\n${blocks.join("\n")}${end}\n` : "";
 		mkdirSync(join(this.home, ".ssh"), { recursive: true, mode: 0o700 });
 		writeFileSync(file, `${managed}${current.trim() ? `\n${current.trim()}\n` : ""}`, { mode: 0o600 });
+		this.writeKnownHosts();
+	}
+
+	/** The pinned keys, one line each, from this app's hosts alone. */
+	private writeKnownHosts() {
+		const lines = this.store.sshHosts
+			.filter((h) => h.hostKey)
+			.map((h) => `${Integrations.knownHostsName(h)} ${h.hostKey}`);
+		mkdirSync(join(this.home, ".ssh"), { recursive: true, mode: 0o700 });
+		writeFileSync(this.knownHostsFile, lines.length ? `${lines.join("\n")}\n` : "", { mode: 0o600 });
 	}
 
 	async sshTest(id: string, log: Log) {
 		const h = this.host(id);
+		await this.ensureHostKey(h, log);
 		await run("ssh", ["-F", join(this.home, ".ssh", "config"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", h.name, "echo connected: $(uname -sn)"], {
 			cwd: this.home,
 			log,
@@ -1679,6 +1855,7 @@ export class Integrations {
 	private async deploySsh(dir: string, options: Record<string, any>, log: Log) {
 		if (options.confirmed !== true) throw new Error("Confirm the deploy target (server + folder) before deploying.");
 		const h = this.host(options.hostId);
+		await this.ensureHostKey(h, log);
 		const remoteDir = (options.remotePath || h.path || "").trim();
 		if (!remoteDir) throw new Error("Choose a remote folder to deploy into");
 		const files = walk(dir);
@@ -1720,6 +1897,18 @@ export class Integrations {
 
 // ---------------------------------------------------------------------------
 // Helpers
+
+/** A public host key line: the type and the base64 key, nothing else. */
+const SSH_KEY_LINE = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}$/;
+
+/** Which host key to keep when a host offers several; ed25519 first, rsa last. */
+const SSH_KEY_RANK = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa"];
+
+/** What `ssh-keygen -lf` prints for a key: SHA256 over the key blob, base64 without padding. */
+export function sshFingerprint(keyLine: string): string {
+	const blob = (keyLine.trim().split(/\s+/)[1] ?? "").replace(/=+$/, "");
+	return `SHA256:${createHash("sha256").update(Buffer.from(blob, "base64")).digest("base64").replace(/=+$/, "")}`;
+}
 
 /** Runs a command, streaming lines to `log`. Resolves with stdout. */
 /**
