@@ -424,6 +424,18 @@ class Features extends ChangeNotifier {
           .map((e) => (entryId: (e as Map)['entryId'] as String, text: e['text'] as String))
           .toList();
 
+  /// Makes the project's `.attachments` folder and keeps it out of git (its own exclude file), so copies sent with a
+  /// message never show as changes or land in a commit.
+  Future<void> prepareAttachments({String? dir}) => client.call('attachments_prepare', {'dir': ?dir});
+
+  /// Chats whose messages mention [query], with a line from the transcript. The list's title filter stays on the phone;
+  /// the words inside the chats are searched on the host.
+  Future<List<({String path, String snippet})>> searchSessions(String query) async =>
+      (await client.call<List>('session_search', {'query': query})).map((e) {
+        final m = _m(e);
+        return (path: m['path'] as String, snippet: m['snippet'] as String? ?? '');
+      }).toList();
+
   // Checkpoints ---------------------------------------------------------------
   Future<List<CheckpointInfo>> checkpoints({String? dir}) async =>
       (await client.call<List>('checkpoints', {'dir': ?dir})).map((e) => CheckpointInfo(_m(e))).toList();

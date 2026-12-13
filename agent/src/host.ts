@@ -835,6 +835,28 @@ function latestSummaryCost(s: AgentSession) {
 	return summaryCost(branch[at].usage, reply ? { provider: reply.provider, id: reply.model } : s.model);
 }
 
+/**
+ * The session entry each message of a projected chat was saved as. Forking and rewinding need that id: an ordinal
+ * over the transcript is wrong once a summary has hidden older turns, while fork points cover the whole file.
+ * Projected messages are the same objects in practice; the position is the fallback for a rebuilt state.
+ */
+function entryIdsByMessage(projected: any[], messages: any[]): WeakMap<object, string> {
+	const out = new WeakMap<object, string>();
+	let i = 0;
+	for (const entry of projected) {
+		for (const m of entry.messages ?? []) {
+			const id = entry.sourceEntry?.id as string | undefined;
+			if (id) {
+				if (m && typeof m === "object") out.set(m, id);
+				const at = messages[i];
+				if (at && typeof at === "object" && !out.has(at)) out.set(at, id);
+			}
+			i++;
+		}
+	}
+	return out;
+}
+
 /** Turn durations of the open chat, by the timestamp of each turn's last reply. */
 function turnTimes(s: AgentSession): Map<number, number> {
 	const out = new Map<number, number>();
@@ -1840,6 +1862,71 @@ async function providers() {
 const sessionsDir = () => resolve(agentDir, "sessions");
 const within = (path: string, dir: string) => path === dir || path.startsWith(dir + sep);
 
+/** The words around a hit, on one line, for the search result under a chat's title. */
+function snippetAround(text: string, needle: string, width = 140): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	const at = flat.toLowerCase().indexOf(needle.toLowerCase());
+	if (at < 0) return flat.slice(0, width);
+	const start = Math.max(0, at - Math.floor(width / 3));
+	const end = Math.min(flat.length, start + width);
+	return `${start > 0 ? "…" : ""}${flat.slice(start, end).trim()}${end < flat.length ? "…" : ""}`;
+}
+
+/**
+ * Chats whose messages mention [needle], read from this host's chat files only. One line of the transcript comes with
+ * each so the app can say why it matched; a file is never read whole into the answer.
+ */
+function searchSessions(needle: string, limit = 60) {
+	const q = needle.trim().toLowerCase();
+	if (!q) return [];
+	const files: string[] = [];
+	const walk = (dir: string, depth = 0) => {
+		if (depth > 4) return;
+		let list;
+		try {
+			list = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of list) {
+			const path = join(dir, e.name);
+			if (e.isDirectory()) walk(path, depth + 1);
+			else if (e.isFile() && e.name.endsWith(".jsonl")) files.push(path);
+		}
+	};
+	walk(sessionsDir());
+	const hits: { path: string; snippet: string; at: number }[] = [];
+	for (const path of files) {
+		let raw: string;
+		try {
+			// A huge chat is skipped rather than blocking the host while the person types.
+			if (statSync(path).size > 32 * 1024 * 1024) continue;
+			raw = readFileSync(path, "utf8");
+		} catch {
+			continue;
+		}
+		let found: { snippet: string; at: number } | undefined;
+		for (const line of raw.split("\n")) {
+			if (!line.trim()) continue;
+			let entry: any;
+			try {
+				entry = JSON.parse(line);
+			} catch {
+				continue;
+			}
+			if (entry?.type !== "message" || (entry.message?.role !== "user" && entry.message?.role !== "assistant")) continue;
+			const text = messageText(entry.message);
+			if (!text.toLowerCase().includes(q)) continue;
+			found = { snippet: snippetAround(text, q), at: new Date(entry.timestamp ?? 0).getTime() };
+			break;
+		}
+		if (found) hits.push({ path, ...found });
+	}
+	// Newest first, so a cap keeps the chats the person is most likely looking for.
+	hits.sort((a, b) => b.at - a.at);
+	return hits.slice(0, limit).map(({ path, snippet }) => ({ path, snippet }));
+}
+
 /** Deletes chat files. The open chat is swapped for a fresh one first, in [cwd] or its own folder. */
 async function deleteSessions(paths: string[], cwd?: string) {
 	const s = session!;
@@ -2216,6 +2303,25 @@ async function handle(cmd: Command): Promise<unknown> {
 		// Editing and forking the conversation.
 		case "fork_points":
 			return s.getUserMessagesForForking();
+		// The folder sent attachments are copied into. It is made and kept out of git's own exclude file, not a project
+		// file: copies sent with a message must never show as changes or be swept into a commit.
+		case "attachments_prepare": {
+			const dir = join(cwd, ".attachments");
+			mkdirSync(dir, { recursive: true });
+			try {
+				const rel = (await gitRun(["rev-parse", "--git-path", "info/exclude"], { cwd })).trim();
+				const file = resolve(cwd, rel);
+				const line = ".attachments/";
+				const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+				if (!before.split("\n").map((l) => l.trim()).includes(line)) {
+					mkdirSync(dirname(file), { recursive: true });
+					writeFileSync(file, `${before}${before && !before.endsWith("\n") ? "\n" : ""}${line}\n`);
+				}
+			} catch {
+				// Not a repository (or git refused): nothing tracks the folder there.
+			}
+			return { dir };
+		}
 		case "edit_message": {
 			// Moves back to just before that message; the text returns for editing.
 			const r = await s.navigateTree(cmd.entryId, {});
@@ -2518,6 +2624,9 @@ async function handle(cmd: Command): Promise<unknown> {
 				// What the user wrote, without a picture's reading (visiontranslate.ts).
 				firstMessage: typeof info.firstMessage === "string" ? stripReadings(info.firstMessage) : info.firstMessage,
 			}));
+		// Full-text chat search: the list filters titles on the phone; the words inside a chat are only here.
+		case "session_search":
+			return searchSessions(String(cmd.query ?? ""));
 		case "open_session":
 			if (s.sessionFile && resolve(cmd.path) === resolve(s.sessionFile)) return state();
 			assertIdle();
@@ -2544,13 +2653,23 @@ async function handle(cmd: Command): Promise<unknown> {
 		case "messages": {
 			// Each turn's last reply carries how long the turn took, when the chat kept it.
 			const times = turnTimes(s);
+			const entryIds = entryIdsByMessage(s.sessionManager.buildSessionProjection().entries as any[], s.messages as any[]);
 			return s.messages.map((m: any) => {
 				const out = withCost(m);
-				if (m.role === "compactionSummary") return { ...out, griphubCost: latestSummaryCost(s) };
+				const entryId = entryIds.get(m);
+				const withId = entryId ? { ...out, griphubEntryId: entryId } : out;
+				if (m.role === "compactionSummary") return { ...withId, griphubCost: latestSummaryCost(s) };
 				const ms = m.role === "assistant" ? times.get(m.timestamp) : undefined;
-				return ms === undefined ? out : { ...out, griphubTurnMs: ms };
+				return ms === undefined ? withId : { ...withId, griphubTurnMs: ms };
 			});
 		}
+		// The ids of the user messages the open chat shows, in order. The app fills them in for a message it heard live
+		// (message_start carries none): a rewind or fork then names the turn itself, not its place in the transcript.
+		case "user_entry_ids":
+			return s.sessionManager
+				.buildContextEntries()
+				.filter((e: any) => e.type === "message" && e.message?.role === "user")
+				.map((e: any) => e.id);
 		// Another chat, read from its file without opening it (Fitur 8): the app shows it read-only while the open chat
 		// works. Only chat files of this host; nothing about the open chat changes, so the one chat at work stays the
 		// one chat at work.
@@ -2565,6 +2684,8 @@ async function handle(cmd: Command): Promise<unknown> {
 				if (e.type === "custom" && e.customType === TURN_TIME && typeof e.data?.at === "number") times.set(e.data.at, e.data.ms);
 			}
 			const cwd = sm.getCwd();
+			const context = sm.buildSessionContext().messages as any[];
+			const entryIds = entryIdsByMessage(sm.buildSessionProjection().entries as any[], context);
 			return {
 				path,
 				sessionId: sm.getSessionId(),
@@ -2572,10 +2693,12 @@ async function handle(cmd: Command): Promise<unknown> {
 				cwd,
 				chatMode: modeOf(cwd, workspace),
 				// What the open chat would hold (session.messages): the built context also carries the system prompt.
-				messages: (sm.buildSessionContext().messages as any[]).filter((m) => m?.role !== "system").map((m) => {
+				messages: context.filter((m) => m?.role !== "system").map((m) => {
 					const out = withCost(m);
+					const entryId = entryIds.get(m);
+					const withId = entryId ? { ...out, griphubEntryId: entryId } : out;
 					const ms = m.role === "assistant" ? times.get(m.timestamp) : undefined;
-					return ms === undefined ? out : { ...out, griphubTurnMs: ms };
+					return ms === undefined ? withId : { ...withId, griphubTurnMs: ms };
 				}),
 			};
 		}

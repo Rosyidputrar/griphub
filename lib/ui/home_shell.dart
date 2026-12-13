@@ -1282,12 +1282,16 @@ class _SessionRow extends StatelessWidget {
     required this.session,
     required this.workspace,
     required this.onTap,
+    this.match,
     this.onLongPress,
     this.selected,
     this.busy = false,
     this.finished = false,
   });
   final SessionSummary session;
+
+  /// The line of the chat that matched the search, when the match was inside its messages (host session_search).
+  final String? match;
 
   /// The agent finished in this chat while another chat was on screen, and it was not opened since (Fitur 8).
   final bool finished;
@@ -1342,11 +1346,12 @@ class _SessionRow extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     // A plain conversation has no folder; a coding chat names its project, or the workspace it works in
-                    // (the old "Quick chat": a coding chat too, so not to be read as one of the plain ones).
-                    chat ? tr('Chat') : folder ?? tr('Workspace'),
-                    maxLines: 1,
+                    // (the old "Quick chat": a coding chat too, so not to be read as one of the plain ones). A search
+                    // hit inside the messages says that line instead, so it is clear why the chat is listed.
+                    match ?? (chat ? tr('Chat') : folder ?? tr('Workspace')),
+                    maxLines: match == null ? 1 : 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontFamily: !chat && folder != null ? mono : null, fontSize: 12, color: p.muted),
+                    style: TextStyle(fontFamily: match == null && !chat && folder != null ? mono : null, fontSize: 12, color: p.muted),
                   ),
                 ],
               ),
@@ -1404,6 +1409,12 @@ class _ChatsTabState extends State<_ChatsTab> {
   late Future<List<SessionSummary>> sessions = widget.agent.listSessions();
   String query = '';
 
+  /// Chats whose words matched [query], by path, with the line that matched. Titles and folders are filtered on the
+  /// phone; what is inside the messages comes from the host (session_search) a moment after typing stops.
+  Map<String, String> _matches = const {};
+  Timer? _search;
+  int _searchAsk = 0;
+
   /// Which chats the list shows: 'all', 'chat' (plain conversations) or 'coding'.
   String _kind = 'all';
 
@@ -1413,7 +1424,30 @@ class _ChatsTabState extends State<_ChatsTab> {
   @override
   void dispose() {
     _query.dispose();
+    _search?.cancel();
     super.dispose();
+  }
+
+  void _searchChanged(String v) {
+    _search?.cancel();
+    final ask = ++_searchAsk;
+    setState(() {
+      query = v;
+      // A hit from the last query is not a hit for this one: rows would show a snippet that no longer matches.
+      if (_matches.isNotEmpty) _matches = const {};
+    });
+    final q = v.trim();
+    if (q.length < 2) return;
+    _search = Timer(const Duration(milliseconds: 250), () async {
+      List<({String path, String snippet})> found;
+      try {
+        found = await agent.features.searchSessions(q);
+      } catch (_) {
+        found = const [];
+      }
+      if (!mounted || ask != _searchAsk) return;
+      setState(() => _matches = {for (final f in found) f.path: f.snippet});
+    });
   }
 
   /// Paths of chats picked for deleting; selection mode is on while it is not empty.
@@ -1464,6 +1498,7 @@ class _ChatsTabState extends State<_ChatsTab> {
       final name = await showDialog<String>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: Text(tr('Rename chat')),
           content: TextField(controller: controller, autofocus: true, onSubmitted: (v) => Navigator.pop(context, v)),
           actions: [
@@ -1534,7 +1569,7 @@ class _ChatsTabState extends State<_ChatsTab> {
           final kind = mixed ? _kind : 'all';
           final all = talked
               .where((s) => kind == 'all' || s.isChat == (kind == 'chat'))
-              .where((s) => q.isEmpty || s.title.toLowerCase().contains(q) || s.cwd.toLowerCase().contains(q))
+              .where((s) => q.isEmpty || s.title.toLowerCase().contains(q) || s.cwd.toLowerCase().contains(q) || _matches.containsKey(s.path))
               .toList();
           final groups = <String, List<SessionSummary>>{};
           for (final s in all) {
@@ -1565,9 +1600,7 @@ class _ChatsTabState extends State<_ChatsTab> {
                   (_) => const SizedBox(height: 16),
                   (_) => TextField(
                     controller: _query,
-                    onChanged: (v) => setState(() {
-                      query = v;
-                    }),
+                    onChanged: _searchChanged,
                     decoration: InputDecoration(
                       hintText: tr('Search anything'),
                       prefixIcon: const Icon(LucideIcons.search, size: 18),
@@ -1613,6 +1646,7 @@ class _ChatsTabState extends State<_ChatsTab> {
                       (context) => _SessionRow(
                         session: s,
                         workspace: ws,
+                        match: _matches[s.path],
                         selected: selecting ? _selected.contains(s.path) : null,
                         busy: switchingTo == s.path,
                         finished: widget.agent.finishedUnseen.contains(s.path),
@@ -1669,13 +1703,26 @@ class _ProjectsTab extends StatefulWidget {
 class _ProjectsTabState extends State<_ProjectsTab> {
   String query = '';
 
+  /// Why the last refresh failed. The list is a refresh away from being right; an empty state would say "no projects",
+  /// which is not what an unreachable host means.
+  Object? _error;
+
   AgentController get agent => widget.agent;
   Integrations get it => agent.integrations;
 
   @override
   void initState() {
     super.initState();
-    it.refreshProjects().catchError((_) {});
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    if (mounted && _error != null) setState(() => _error = null);
+    try {
+      await it.refreshProjects();
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    }
   }
 
   /// The project being opened, from the tap until its chat is on screen (finding its latest chat is a round trip too).
@@ -1760,7 +1807,7 @@ class _ProjectsTabState extends State<_ProjectsTab> {
     return SafeArea(
           bottom: false,
           child: RefreshIndicator(
-            onRefresh: it.refreshProjects,
+            onRefresh: _refresh,
             child: CustomScrollView(
               slivers: [
                 SliverPadding(
@@ -1819,7 +1866,14 @@ class _ProjectsTabState extends State<_ProjectsTab> {
                     ],
                   ),
                 ),
-                if (projects.isEmpty)
+                if (_error != null && projects.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.all(40),
+                      child: ErrorNotice(error: _error, onRetry: _refresh, center: true),
+                    ),
+                  )
+                else if (projects.isEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.all(40),

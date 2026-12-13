@@ -153,17 +153,26 @@ Attachment pastedImageAttachment(Uint8List bytes, String mime) {
 /// The picture types a keyboard may paste into the composer.
 const pasteImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
+/// The biggest file sent at all, picture or not: past it the send would be slower than it is useful, so it is left out
+/// with a notice instead of disappearing into an upload in silence.
+const maxAttachmentBytes = 25 * 1024 * 1024;
+
+/// The biggest picture given to the model as a picture. A larger one still reaches it as a file (with a notice), never
+/// silently and never without the person knowing.
+const maxImageInlineBytes = 8 * 1024 * 1024;
+
 /// Pictures go to the model as images; other files are copied into the
 /// project's `.attachments/` folder and referenced by path in the message.
 /// Every attachment is ALSO copied there (with a unique name, so two
 /// same-named attachments never overwrite each other) and returned in
 /// [files], so the sent message can show it later. Unreadable files are
-/// skipped rather than failing the send.
+/// skipped rather than failing the send, and a file too large to send (or a
+/// picture too large to read into the model) is said in [notices].
 ///
 /// The attachments live on the phone ([Attachment.path]); the project folder is on the agent's machine ([fs]), so on
 /// a server they are uploaded ([onProgress], [cancel], and [onFile] naming the file being sent). A failed upload or a
 /// cancel throws: nothing is sent then.
-Future<({String text, List<Map<String, String>> images, List<SentAttachment> files})> preparePrompt(
+Future<({String text, List<Map<String, String>> images, List<SentAttachment> files, List<String> notices})> preparePrompt(
   String text,
   List<Attachment> attachments,
   String cwd,
@@ -175,6 +184,7 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
   final images = <Map<String, String>>[];
   final paths = <String>[];
   final files = <SentAttachment>[];
+  final notices = <String>[];
   final dir = '$cwd/.attachments';
   final stamp = DateTime.now().microsecondsSinceEpoch;
   final present = [
@@ -186,6 +196,11 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
     final a = attachments[i];
     final file = File(a.path);
     if (!await _usable(a.path)) continue;
+    final length = await _fileSize(file);
+    if (length >= maxAttachmentBytes) {
+      notices.add(tr('Too large to send: {name} ({size}).').replaceAll('{name}', a.name).replaceAll('{size}', formatBytes(length)));
+      continue;
+    }
     final target = '$dir/${stamp}_${i}_${a.name}';
     cancel?.check();
     onFile?.call(present.length > 1 ? '${a.name} · ${present.indexOf(a) + 1} ${tr('of')} ${present.length}' : a.name);
@@ -194,17 +209,24 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
     } on FileSystemException {
       continue; // unreadable on the phone
     }
-    final length = await _fileSize(file);
     files.add((path: target, name: a.name, mime: a.imageMime ?? a.mime, size: length));
-    if (a.isImage && length >= 0 && length < 8 * 1024 * 1024) {
+    if (a.isImage && length >= 0 && length < maxImageInlineBytes) {
       final bytes = await file.readAsBytes();
       images.add({'type': 'image', 'data': await _base64Data(bytes), 'mimeType': a.imageMime!});
     } else {
       paths.add(target);
+      // Said out loud, not a silent fallback: the model sees the file, not the picture.
+      if (a.isImage && length >= maxImageInlineBytes) {
+        notices.add(
+          tr('{name} is too large to read as a picture ({size}); it was sent as a file.')
+              .replaceAll('{name}', a.name)
+              .replaceAll('{size}', formatBytes(length)),
+        );
+      }
     }
   }
   final note = paths.isEmpty ? '' : '\n\nAttached files:\n${paths.map((p) => '- $p').join('\n')}';
-  return (text: '$text$note'.trim(), images: images, files: files);
+  return (text: '$text$note'.trim(), images: images, files: files, notices: notices);
 }
 
 /// Whether [path] is a readable file, waiting for a background paste write first if one is under way.

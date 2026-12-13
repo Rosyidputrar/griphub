@@ -12,6 +12,7 @@ import '../agent/models.dart';
 import '../agent/panel.dart';
 import '../agent/pricing.dart';
 import '../agent/features.dart';
+import '../agent/sent_attachments.dart';
 import 'companion_screen.dart' show isCompanionStep;
 import 'i18n.dart';
 import 'chat_extras.dart';
@@ -89,6 +90,9 @@ class _ChatScreenState extends State<ChatScreen> {
   final _footerCache = TurnFooterCache();
   final attachments = <Attachment>[];
   List<SlashCommand>? slash;
+
+  /// Projects whose `.attachments` folder was already made and kept out of git this run: one round trip each.
+  final _attachmentsReady = <String>{};
 
   /// Uncommitted files after the agent's last turn here (the review banner), and whether it was closed.
   int _changedFiles = 0;
@@ -348,6 +352,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text(tr('Read the picture with a vision model?')),
         content: Text(
           [
@@ -401,6 +406,15 @@ class _ChatScreenState extends State<ChatScreen> {
     } else {
       // Files go to the server first when the agent is there; that can take a while, and it can fail (the message
       // and its files then stay where they are, to try again).
+      if (_attachmentsReady.add(agent.cwd)) {
+        // Once per project: the copies must not show as project changes. Best-effort; the send still works.
+        try {
+          await agent.features.prepareAttachments();
+        } catch (_) {
+          _attachmentsReady.remove(agent.cwd);
+        }
+      }
+      if (!mounted) return;
       final prompt = await runTransfer(
         context,
         connection: widget.agent.client.connection,
@@ -417,6 +431,11 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
       if (prompt == null) return;
+      if (mounted && prompt.notices.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(prompt.notices.join('\n')), duration: const Duration(seconds: 6)),
+        );
+      }
       // The controller queues the files before the call (the host may echo the
       // message before it returns) and drops them on refusal or cancel.
       ok = await agent.sendWith(prompt.text, images: prompt.images, attachments: prompt.files);
@@ -611,9 +630,16 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _prefill(String text) {
+  void _prefill(String text, {List<SentAttachment> files = const []}) {
     input.text = text;
     input.selection = TextSelection.collapsed(offset: text.length);
+    // An edited or forked message keeps the pictures/files it was sent with: the copies are still on disk.
+    if (files.isNotEmpty) {
+      attachments
+        ..clear()
+        ..addAll([for (final f in files) Attachment(f.path, f.name, mime: f.mime)]);
+      _saveFiles();
+    }
     focus.requestFocus();
   }
 
@@ -665,11 +691,16 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     setState(() => _rewinding = (entry: entry, label: tr(how == 'edit' ? 'Rewinding…' : 'Forking…')));
     try {
-      final points = await agent.features.forkPoints();
-      if (userIndex >= points.length) throw tr('This message cannot be edited');
-      final entryId = points[userIndex].entryId;
+      // The message names its own session entry; an ordinal over the transcript only stands in for an older host.
+      var entryId = entry.entryId ?? '';
+      if (entryId.isEmpty) {
+        final points = await agent.features.forkPoints();
+        if (userIndex >= points.length) throw tr('This message cannot be edited');
+        entryId = points[userIndex].entryId;
+      }
       final text = how == 'edit' ? await agent.editMessage(entryId) : await agent.forkAt(entryId);
-      _prefill(text.isEmpty ? entry.text : text);
+      final shown = text.isEmpty ? entry.text : text;
+      _prefill(stripAttachedNote(shown), files: entry.attachments);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
     } finally {
