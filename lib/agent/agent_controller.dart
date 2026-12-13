@@ -885,6 +885,24 @@ class AgentController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Fills in the entry id of a user message heard live (the host's echo carries one only when history is read), so a
+  /// rewind or fork names the turn itself. Skipped when the transcript changed meanwhile, and by an older host.
+  Future<void> _fillEntryIds() async {
+    final users = entries.whereType<UserEntry>().toList();
+    if (users.isEmpty || users.every((e) => (e.entryId ?? '').isNotEmpty)) return;
+    final sid = sessionId;
+    try {
+      final ids = (await client.call<List>('user_entry_ids')).cast<String>();
+      if (sid != sessionId || ids.length != users.length) return;
+      for (var i = 0; i < users.length; i++) {
+        if ((users[i].entryId ?? '').isEmpty) users[i].entryId = ids[i];
+      }
+      notifyListeners();
+    } catch (_) {
+      // An older host: the message stays on the ordinal fallback.
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Agent memory (agent/src/memory.ts)
 
@@ -1274,6 +1292,8 @@ class AgentController extends ChangeNotifier {
         transcriptVersion++;
         turnStartedAt = null;
         _scheduleNotify();
+        // A message heard live has no entry id yet: the host says them now that the turn is saved.
+        unawaited(_fillEntryIds());
       // GripHub's model list changed on its daily refresh: reload the picker.
       case 'models_changed':
         unawaited(refreshProviders().catchError((_) {}));
@@ -1462,7 +1482,13 @@ class AgentController extends ChangeNotifier {
     switch (m['role']) {
       case 'user':
         final (text, reads) = splitVisionReads(contentText(m['content']));
-        entries.add(UserEntry(text, images: contentImages(m['content']), attachments: attached, visionReads: reads));
+        entries.add(UserEntry(
+          text,
+          images: contentImages(m['content']),
+          attachments: attached,
+          visionReads: reads,
+          entryId: m['griphubEntryId'] as String?,
+        ));
       case 'assistant':
         entries.add(
           AssistantEntry()

@@ -148,9 +148,14 @@ class SessionSummary {
 sealed class ChatEntry {}
 
 class UserEntry extends ChatEntry {
-  UserEntry(this.text, {this.images = 0, this.attachments = const [], this.visionReads = const []});
+  UserEntry(this.text, {this.images = 0, this.attachments = const [], this.visionReads = const [], this.entryId});
   final String text;
   final int images;
+
+  /// The session entry this message was sent as, said by the host (griphubEntryId). Rewinding or forking names that
+  /// entry: an ordinal over the transcript is wrong once a summary has hidden the older turns. Null on an older host,
+  /// and until the host says for a message heard live.
+  String? entryId;
 
   /// The pictures of this message (or of an earlier one it asks about) read into text by a vision model for a model
   /// that cannot read them (agent/src/visiontranslate.ts). Hidden from the bubble; the answer's footer names the reader.
