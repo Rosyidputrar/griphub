@@ -7,6 +7,7 @@ import '../agent/updater.dart';
 import 'changelog_screen.dart';
 import 'i18n.dart';
 import 'kit.dart';
+import 'links.dart';
 import 'sheet.dart';
 import 'theme.dart';
 
@@ -184,7 +185,9 @@ class _UpdateSheet extends StatelessWidget {
                       child: MarkdownBody(
                         data: notes,
                         onTapLink: (_, href, _) {
-                          if (href != null) agent.client.openUrl(href);
+                          // Release notes come from GitHub: only an allowlisted link (http/https/mailto/tel) may be
+                          // opened, and it still asks first (SEC-06). Never hand the raw href to openUrl.
+                          if (href != null) openLink(context, href);
                         },
                       ),
                     ),

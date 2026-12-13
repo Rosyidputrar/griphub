@@ -2047,9 +2047,10 @@ function backupTarget() {
 }
 
 function createBackup(includeWorkspace: boolean) {
-	// Secrets (provider keys, tokens) are left out on purpose: the agent side
-	// only ever lists sessions/skills/prompts/settings/runs, and key material
-	// lives in the encrypted griphub/ store, which is not listed here.
+	// This manual backup is a plain zip in shared Download (or workspace/backups): it is not encrypted, and anything
+	// that can read the file can read the chats and workspace files inside it. The encrypted store's key material is
+	// still left out, but that must not be read as "the backup is safe": say so in the result and as a notice, and
+	// point at the (encrypted) automatic backup for a file that leaves the phone.
 	const entries = [
 		...collectFiles(join(agentDir, "sessions"), agentDir),
 		...collectFiles(join(agentDir, "skills"), agentDir),
@@ -2072,7 +2073,10 @@ function createBackup(includeWorkspace: boolean) {
 	}
 	const path = backupTarget();
 	writeFileSync(path, writeZip(entries));
-	return { path, files: entries.length };
+	const warning =
+		"This manual backup is not encrypted: anyone who can read the zip can read the chats and files in it. Keep it private, or use an automatic backup.";
+	send({ type: "notice", message: warning });
+	return { path, files: entries.length, plaintext: true, warning };
 }
 
 /**

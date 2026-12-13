@@ -11,8 +11,8 @@
  * (or the agent) never sees half a file. An optional `expectMtime` makes the final rename conditional on the file not
  * having changed since the caller read it.
  *
- * Known limit: a check and the operation that follows it are not atomic. Someone who can swap a path for a link
- * between the two (the agent itself, with a shell) could win that race. The window is a few microseconds.
+ * Reads do not trust the path they checked: the open uses O_NOFOLLOW and the opened inode is compared with the one
+ * that was checked, so a path swapped for a link (or another file) after the check is refused instead of read.
  */
 
 import { constants, type Stats } from "node:fs";
@@ -230,11 +230,16 @@ export class Fs {
 		const off = int(offset, "offset", 0);
 		const len = Math.min(int(length, "length", this.limits.chunk, 1), this.limits.chunk);
 		const { path: real } = await this.existing(path);
-		// O_NONBLOCK: opening a named pipe for reading would otherwise wait for a writer forever. The type is checked
-		// on the open handle, so a path swapped for a pipe after the checks above cannot slip through either.
-		const handle = await open(real, constants.O_RDONLY | constants.O_NONBLOCK);
+		// O_NONBLOCK: opening a named pipe for reading would otherwise wait for a writer forever. O_NOFOLLOW: a last
+		// segment swapped for a link after `existing()` is refused by the open itself. The dev/ino check then catches a
+		// regular file swapped for another one between the check and the open.
+		const before = await lstat(real);
+		const handle = await open(real, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
 		try {
 			const st = await handle.stat();
+			if (st.dev !== before.dev || st.ino !== before.ino) {
+				throw new FsError("conflict", "The file changed while it was opened");
+			}
 			if (st.isDirectory()) throw new FsError("EISDIR", "That is a folder, not a file");
 			if (!st.isFile()) throw new FsError("not_a_file", "That is not a regular file");
 			const buf = Buffer.alloc(len);
