@@ -727,6 +727,9 @@ const _id = <String, String>{
   'Any JSON DNS-over-HTTPS endpoint': 'Endpoint DNS-over-HTTPS (JSON) apa pun',
   'Whatever the phone and network use': 'Mengikuti DNS HP dan jaringan',
   'Web search': 'Pencarian web',
+  'No-key fallback': 'Cadangan tanpa key',
+  'The agent has web_search and web_fetch tools. GripHub search and the keys below run first; only when none of them is configured does search fall back to DuckDuckGo or Brave without a key.':
+      'Agent punya tool web_search dan web_fetch. Pencarian GripHub dan key di bawah dipakai lebih dulu; hanya bila tidak ada yang dikonfigurasi, pencarian memakai DuckDuckGo atau Brave tanpa key.',
   'Built in, no key needed': 'Bawaan, tanpa key',
   'The agent has web_search and web_fetch tools (DuckDuckGo, then Brave). Keys below are used first.':
       'Agent punya tool web_search dan web_fetch (DuckDuckGo, lalu Brave). Key di bawah dipakai lebih dulu.',

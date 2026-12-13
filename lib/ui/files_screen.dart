@@ -105,7 +105,7 @@ enum FileKind { folder, code, image, document, data, archive, media, other }
 FileKind fileKind(FsEntry e) {
   if (e.isDir) return FileKind.folder;
   final ext = _extOf(e.name);
-  if (_imageExts.contains(ext) || const {'svg', 'ico', 'bmp', 'heic'}.contains(ext)) return FileKind.image;
+  if (_imageExts.contains(ext) || const {'svg', 'ico', 'bmp'}.contains(ext)) return FileKind.image;
   if (_codeExts.contains(ext) || _configExts.contains(ext) || ext == 'json' || ext == 'jsonc') return FileKind.code;
   if (const {'md', 'txt', 'rst', 'log', 'pdf', 'doc', 'docx', 'rtf', 'odt'}.contains(ext)) return FileKind.document;
   if (_dbExts.contains(ext) || _sheetExts.contains(ext) || const {'parquet', 'ndjson', 'jsonl'}.contains(ext)) {

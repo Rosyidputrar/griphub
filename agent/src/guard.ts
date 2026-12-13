@@ -491,8 +491,6 @@ export class Guard {
 	private readonly epoch = Math.random().toString(36).slice(2, 8);
 	private next = 1;
 	private changedThisRun = false;
-	/** Chats where the person has already said yes to a subagent: the next ones there are not asked again. */
-	private subagentChats = new Set<string>();
 	/** Project folders whose own check the person has let run (self-verification): not asked again there. */
 	private checkedProjects = new Set<string>();
 
@@ -596,9 +594,12 @@ export class Guard {
 						? riskOf(event.toolName, input, cwd, false)
 						: null;
 		// A subagent can spend up to its limits, three at a time, and nothing in its call looks risky: the first one
-		// of a chat is asked about (every one in "Ask all", as for any change), the person's yes covers the chat.
+		// of a chat and profile is asked about (every one in "Ask all", as for any change). What was agreed covers that
+		// chat and profile only: a "full" subagent can edit and run commands where a "read" one cannot (AGT-12).
 		const chat = this.hooks.chat?.() ?? "";
-		const firstSubagent = event.toolName === "subagent" && this.mode === "ask_risky" && !this.subagentChats.has(chat);
+		const profile = input.profile === "full" ? "full" : "read";
+		const subagentKey = `subagent:${chat}:${profile}`;
+		const firstSubagent = event.toolName === "subagent" && this.mode === "ask_risky" && !this.allowed.has(subagentKey);
 		const risk = secret ?? byMode ?? (firstSubagent ? SUBAGENT_RISK : null);
 		if (risk && this.mode === "deny_risky") {
 			return {
@@ -618,8 +619,9 @@ export class Guard {
 			if (event.toolName === "bash" || event.toolName === "background_job") {
 				key = `${event.toolName}:${String(input.command ?? "").trim().replace(/\s+/g, " ")}`;
 			} else if (event.toolName === "subagent") {
-				// "Always" for subagents means subagents, not this one task text.
-				key = "subagent";
+				// "Always" for subagents covers this chat and profile, not every chat: a subagent's own guard is
+				// separate, and a full one may change files where a read one may not (AGT-12).
+				key = subagentKey;
 			} else if (event.toolName === "write" || event.toolName === "edit") {
 				patch = await proposedPatch(event.toolName, input, cwd).catch(() => undefined);
 				key = `${event.toolName}:${String(input.path ?? "")}:${keyDigest(patch ?? JSON.stringify(input))}`;
@@ -631,7 +633,6 @@ export class Guard {
 				const ok = await this.ask(event.toolName, input, risk, key, patch, fileTool);
 				if (!ok) return { block: true, reason: "The user declined this action. Ask what they would like instead." };
 			}
-			if (event.toolName === "subagent") this.subagentChats.add(chat);
 		}
 		return undefined;
 	}

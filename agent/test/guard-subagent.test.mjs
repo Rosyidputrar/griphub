@@ -1,6 +1,6 @@
 // A subagent works on its own and spends credits and time (up to 50 credits and 30 minutes each, three at once, about
 // Rp 45,000), but nothing in its call looks risky, so in the default mode it started without a word (UX-08). The first
-// one of a chat is now asked about; the person's yes covers the rest of that chat.
+// one of a chat and profile is now asked about; only "Always" covers the next one there, not a plain yes (AGT-12).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bundle } from "./helpers.mjs";
@@ -53,27 +53,23 @@ test("declining stops it, and the next one asks again", async () => {
 	assert.ok(again.asked, "nothing was agreed to yet");
 });
 
-test("one yes covers the rest of that chat, and only that chat", async () => {
-	const chat = { name: "chat-1.jsonl" };
-	const { start } = rig("ask_risky", chat);
+test("a plain yes covers only that subagent: the next one in the chat asks again", async () => {
+	const { start } = rig("ask_risky");
 	assert.ok((await start(task)).asked);
-	for (let i = 0; i < 3; i++) {
-		const next = await start({ task: `another job ${i}` });
-		assert.equal(next.asked, null, "no second question in the same chat");
-		assert.equal(next.result, undefined);
-	}
-	chat.name = "chat-2.jsonl";
-	assert.ok((await start(task)).asked, "another chat has not agreed");
+	assert.ok((await start({ task: "another job" })).asked, "Allow once does not agree to the next one");
 });
 
-test("Always means subagents in general, whatever the task says", async () => {
+test("Always covers that chat and profile, not another chat or a fuller subagent", async () => {
 	const chat = { name: "chat-1.jsonl" };
-	const { start } = rig("ask_all", chat);
+	const { start } = rig("ask_risky", chat);
 	const first = await start(task, { always: true });
 	assert.ok(first.asked);
+	const again = await start({ task: "another read-only job" });
+	assert.equal(again.asked, null, "the same chat and profile are allowed");
+	const full = await start({ task: "a job that may edit", profile: "full" });
+	assert.ok(full.asked, "a full subagent can do more than a read one");
 	chat.name = "chat-2.jsonl";
-	const other = await start({ task: "something else entirely" });
-	assert.equal(other.asked, null, "allowed for the app run, in a chat that was never asked");
+	assert.ok((await start(task)).asked, "another chat has not agreed");
 });
 
 test("in Ask all every subagent asks, as every change does", async () => {

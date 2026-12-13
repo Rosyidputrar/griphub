@@ -59,4 +59,36 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'a folder outside the workspace opened from a session shows as a project',
+    (tester) async {
+      final host = FakeHost();
+      host.answers['projects'] = (_) => <Object>[];
+      host.answers['sessions'] = (_) => [
+        {
+          'path': '/home/me/other/chat.jsonl',
+          'id': 'chat.jsonl',
+          'name': 'chat',
+          'modified': 1,
+          'messageCount': 2,
+          'firstMessage': 'hello',
+          'cwd': '/home/me/other',
+        },
+      ];
+      final agent = newAgent()..info = {'workspace': '/ws'};
+      await pumpLook(
+        tester,
+        const Look(),
+        HomeShell(agent: agent),
+        height: 900,
+      );
+      await frames(tester);
+      await tester.tap(find.byIcon(LucideIcons.folders).first);
+      await frames(tester, 12);
+
+      expect(find.text('other'), findsOneWidget);
+      expect(layoutErrors, isEmpty);
+    },
+  );
 }

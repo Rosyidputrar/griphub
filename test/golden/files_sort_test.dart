@@ -95,6 +95,7 @@ void main() {
       expect(fileKind(_e('x.zip')), FileKind.archive);
       expect(fileKind(_e('x.mp4')), FileKind.media);
       expect(fileKind(_e('x.bin')), FileKind.other);
+      expect(fileKind(_e('x.heic')), FileKind.other, reason: 'HEIC is not decoded by the image viewer');
       expect(fileKind(_e('pubspec.yaml')), FileKind.code, reason: 'config counts as code');
     });
   });

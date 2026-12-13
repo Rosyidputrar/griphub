@@ -29,6 +29,27 @@ Future<void> showNewChatSheet(BuildContext context, AgentController agent) async
 
 const _pick = '\u0000pick';
 
+/// Folders outside the workspace that a coding chat was opened in, newest first (FUNC-B-07). They never appear in
+/// `integrations.projects`, which lists the workspace only, so both the Projects tab and the sheet's recents add them
+/// from the chat list.
+Future<List<ProjectInfo>> externalProjects(AgentController agent) async {
+  final workspace = agent.info['workspace'] as String? ?? '';
+  final sessions = await agent.listSessions();
+  final seen = <String>{};
+  final out = <ProjectInfo>[];
+  for (final s in sessions) {
+    final dir = s.cwd.trim();
+    if (dir.isEmpty || s.isChat) continue;
+    // The workspace root, the plain-chat folder and anything inside the workspace are not external.
+    if (dir == workspace || dir == '$workspace/') continue;
+    if (workspace.isNotEmpty && dir.startsWith('$workspace/')) continue;
+    if (dir.endsWith('/$chatFolderName') || dir == chatFolderName) continue;
+    if (!seen.add(dir)) continue;
+    out.add(ProjectInfo({'name': folderName(dir), 'path': dir, 'git': false}));
+  }
+  return out;
+}
+
 class _NewChatSheet extends StatefulWidget {
   const _NewChatSheet({required this.agent});
   final AgentController agent;
@@ -54,21 +75,8 @@ class _NewChatSheetState extends State<_NewChatSheet> with BusyActions {
 
   Future<void> _loadExternal() async {
     try {
-      final sessions = await widget.agent.listSessions();
-      if (!mounted) return;
-      final seen = <String>{};
-      final out = <ProjectInfo>[];
-      for (final s in sessions) {
-        final dir = s.cwd.trim();
-        if (dir.isEmpty || s.isChat) continue;
-        // The workspace root, the plain-chat folder and anything inside the workspace are not external.
-        if (dir == workspace || dir == '$workspace/') continue;
-        if (workspace.isNotEmpty && dir.startsWith('$workspace/')) continue;
-        if (dir.endsWith('/$chatFolderName') || dir == chatFolderName) continue;
-        if (!seen.add(dir)) continue;
-        out.add(ProjectInfo({'name': folderName(dir), 'path': dir, 'git': false}));
-      }
-      setState(() => _external = out);
+      final external = await externalProjects(widget.agent);
+      if (mounted) setState(() => _external = external);
     } catch (_) {
       // Offline or an older host: the workspace projects still show.
     }

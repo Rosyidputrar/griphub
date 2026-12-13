@@ -72,7 +72,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
         appBar: AppBar(
           title: Text(tr('Accounts & servers')),
         ),
-        body: !it.loaded
+        body: ContentWidth(
+          child: !it.loaded
             ? const Center(child: BusySpinner(size: 18))
             : ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
@@ -200,6 +201,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                   _GithubClientIdField(agent: widget.agent, onSaved: _snack),
                 ],
               ),
+        ),
       ),
     );
   }
