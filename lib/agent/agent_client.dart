@@ -10,6 +10,33 @@ import 'panel.dart';
 
 import 'agent_backend.dart';
 import 'drafts.dart';
+import 'remote_profile.dart';
+
+/// The phone's Keystore seals the key to the server's backups (android/.../SecureKey.kt), so `remote.json` holds only
+/// the sealed form: a copy of the app's files alone cannot open the backups (SECR-02).
+class KeystoreBackupKeyVault implements BackupKeyVault {
+  const KeystoreBackupKeyVault();
+
+  static const _channel = PlatformBackend.method;
+
+  @override
+  Future<String> seal(String key) async {
+    final sealed = await _channel.invokeMethod<String>('sealBackupKey', {'key': key});
+    if (sealed == null || sealed.isEmpty) throw StateError('The phone did not lock the backup key.');
+    return sealed;
+  }
+
+  @override
+  Future<String?> open(String sealed) async {
+    try {
+      return await _channel.invokeMethod<String>('openBackupKey', {'sealed': sealed});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+}
 
 /// Where the link to the host stands. On this phone it is always [connected]; with a server agent it comes and goes.
 enum LinkState { connecting, connected, reconnecting, offline }

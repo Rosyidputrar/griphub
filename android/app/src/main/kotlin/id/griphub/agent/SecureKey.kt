@@ -18,6 +18,9 @@ import javax.crypto.spec.GCMParameterSpec
  */
 object SecureKey {
     private const val ALIAS = "griphub_store"
+
+    /** Separate from [ALIAS]: rotating the store key must not make the server's backups unreadable. */
+    private const val SEAL_ALIAS = "griphub_seal"
     private const val PREFS = "griphub_secure"
 
     @Synchronized
@@ -49,12 +52,32 @@ object SecureKey {
         return key.toHex()
     }
 
-    private fun keystoreKey(): SecretKey {
+    /**
+     * Seals the server's backup key for remote.json (SECR-02): AES-GCM under a non-exportable Keystore key, with a
+     * random IV in front, so a copy of the app's files alone cannot open the backups. Any text in, base64 out.
+     */
+    @Synchronized
+    fun seal(text: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keystoreKey(SEAL_ALIAS)) }
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+    }
+
+    /** The text [seal] wrapped. Throws when the Keystore key is gone or the sealed text was changed. */
+    @Synchronized
+    fun open(sealed: String): String {
+        val bytes = Base64.decode(sealed, Base64.NO_WRAP)
+        require(bytes.size > 12) { "sealed value is too short" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, keystoreKey(SEAL_ALIAS), GCMParameterSpec(128, bytes, 0, 12))
+        return String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
+    }
+
+    private fun keystoreKey(alias: String = ALIAS): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)

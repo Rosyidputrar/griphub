@@ -85,6 +85,8 @@ class RemoteMode extends ChangeNotifier {
       hostDir: env['GRIPHUB_FILES'] == null ? null : '${env['GRIPHUB_FILES']}/agent',
       phoneCache: Directory('$home/.cache/griphub-remote'),
     );
+    // The backup key is sealed in remote.json (SECR-02): wait until it is open before the app boots.
+    await unlockBackupKey();
   }
 
   /// Sets the pieces up by hand (the tests do this). Applies the saved choice.
@@ -98,9 +100,32 @@ class RemoteMode extends ChangeNotifier {
     this.store = store;
     this.hostDir = hostDir;
     this.phoneCache = phoneCache ?? Directory('${setup.home}/.cache/griphub-remote');
+    store.vault ??= const KeystoreBackupKeyVault();
     profile = store.load();
     _apply();
     notifyListeners();
+    // Opens the sealed backup key (and moves a key an older version left in plaintext into the Keystore).
+    unawaited(unlockBackupKey());
+  }
+
+  Future<void>? _unlocking;
+
+  /// Opens the sealed backup key into [profile]. A Keystore that cannot open it leaves the server usable and
+  /// auto-backup paused; the failure is not logged with the key in it.
+  Future<void> unlockBackupKey() => _unlocking ??= _unlock().whenComplete(() => _unlocking = null);
+
+  Future<void> _unlock() async {
+    final s = store;
+    final before = profile;
+    if (s == null || before == null) return;
+    try {
+      final p = await s.loadSecured();
+      if (p == null || profile?.hostKey != before.hostKey) return; // the server was changed meanwhile
+      profile = p;
+      notifyListeners();
+    } catch (_) {
+      // Keep the profile without its backup key: restoring and pulling need it, the chat does not.
+    }
   }
 
   Map<String, String>? get _env => env.isEmpty ? null : env;
@@ -165,7 +190,7 @@ class RemoteMode extends ChangeNotifier {
     final saved = RemoteProfile.fromSetupCode(SetupCode.parse(text));
     final wasActive = active;
     setup!.write(saved);
-    store!.save(saved);
+    store!.save(saved).ignore(); // no key yet: written before this returns, so the next line still sees it
     profile = saved;
     _apply();
     notifyListeners();
@@ -233,9 +258,8 @@ class RemoteMode extends ChangeNotifier {
     if (server == active) return;
     _pullTimer?.cancel();
     // Back on the phone with a backup of the server here: the home screen offers it once the phone's agent is up.
-    _offerRestore = !server && profile!.backupKey != null && localBackups().isNotEmpty;
-    profile = profile!.copyWith(active: server);
-    store!.save(profile!);
+    _offerRestore = !server && profile!.hasBackupKey && localBackups().isNotEmpty;
+    profile = await store!.save(profile!.copyWith(active: server));
     _apply();
     notifyListeners();
     await agent.restart();
@@ -294,15 +318,28 @@ class RemoteMode extends ChangeNotifier {
     if (p == null || !active) return;
     String? key;
     if (on) {
-      key = p.backupKey ?? _newKey();
-      if (p.backupKey == null) {
-        profile = p.copyWith(backupKey: key);
-        store!.save(profile!);
+      // The key made here is sealed before it reaches the disk; an old backup remains readable after a restart.
+      key = p.backupKey ?? await _openedBackupKey(p);
+      if (key == null) {
+        key = _newKey();
+        profile = await store!.save(p.copyWith(backupKey: key));
       }
     }
     autoBackup = (await agent.client.call<Map>('auto_backup_configure', {'key': key})).cast<String, dynamic>();
     notifyListeners();
     if (on) unawaited(backupNow().catchError((_) => null));
+  }
+
+  /// The backup key in the clear, opening the sealed copy when [p] has only that. Throws (without the key in the
+  /// message) when the sealed copy cannot be opened: making a new key would orphan every backup already made.
+  Future<String?> _openedBackupKey(RemoteProfile p) async {
+    if (p.backupKey != null) return p.backupKey;
+    final sealed = p.backupKeySealed;
+    if (sealed == null) return null;
+    final opened = await store?.vault?.open(sealed);
+    if (opened == null) throw AgentError('This phone could not unlock the key to the server\'s backups.');
+    profile = p.copyWith(backupKey: opened);
+    return opened;
   }
 
   /// Makes a backup on the server now (if anything changed since the last one), then fetches it.
@@ -371,7 +408,7 @@ class RemoteMode extends ChangeNotifier {
   /// While the server is in use: fetch its newest backup soon after connecting, then every hour the app is open.
   void startBackupPulls() {
     _pullTimer?.cancel();
-    if (!active || profile?.backupKey == null) return;
+    if (!active || profile?.hasBackupKey != true) return;
     Future<void> pull() => pullLatestBackup().then((_) {}, onError: (_) {});
     _pullTimer = Timer.periodic(const Duration(hours: 1), (_) => pull());
     Future<void>.delayed(const Duration(seconds: 15), () {
@@ -381,7 +418,8 @@ class RemoteMode extends ChangeNotifier {
 
   /// Puts a server backup on the agent on this phone (decrypted there with the key), then restarts it to read it all.
   Future<Map<String, dynamic>> restoreOnPhone(File backup) async {
-    final key = profile?.backupKey;
+    final p = profile;
+    final key = p == null ? null : await _openedBackupKey(p);
     if (key == null) throw AgentError('This phone has no key for the server\'s backups.');
     if (active) throw AgentError('Switch to the agent on this phone first.');
     final r = (await agent.client.call<Map>('backup_restore_server', {'path': backup.path, 'key': key}))

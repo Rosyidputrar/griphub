@@ -308,6 +308,27 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                         SecureKey.resetHex(applicationContext)
                         result.success(null)
                     }
+                    // The server's backup key never reaches remote.json in the clear (SECR-02): the Keystore seals
+                    // it here, and opens the sealed copy when a pull or restore needs it. Neither the key nor the
+                    // sealed text goes into an error message.
+                    "sealBackupKey" -> Thread {
+                        try {
+                            val key = call.argument<String>("key") ?: throw IllegalArgumentException("no key")
+                            val sealed = SecureKey.seal(key)
+                            runOnUiThread { result.success(sealed) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("seal_failed", "The backup key could not be locked.", null) }
+                        }
+                    }.start()
+                    "openBackupKey" -> Thread {
+                        try {
+                            val sealed = call.argument<String>("sealed") ?: throw IllegalArgumentException("no sealed value")
+                            val key = SecureKey.open(sealed)
+                            runOnUiThread { result.success(key) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("open_failed", "The backup key could not be unlocked.", null) }
+                        }
+                    }.start()
                     // FLAG_SECURE while app lock is on: the system must not
                     // snapshot chats into Recents thumbnails or screenshots.
                     "setSecure" -> {
