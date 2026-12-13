@@ -300,6 +300,16 @@ class _ChatScreenState extends State<ChatScreen> {
   ({int start, String query})? get _mention =>
       agent.isChat || !input.selection.isCollapsed ? null : mentionAt(input.text, input.selection.baseOffset);
 
+  /// Says why the @ list or the / list could not be filled, unless there is nothing to look in yet: a chat with no
+  /// session (a new chat without a project) has no files to list, and that normal state must not interrupt typing.
+  void _showSuggestError(Object error) {
+    if (!mounted || agent.sessionId == null) return;
+    final message = friendlyError(error);
+    final lower = message.toLowerCase();
+    if (message.isEmpty || lower.contains('no chat') || lower.contains('no session')) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   /// Asks the host for files matching the @ being typed, a moment after the typing stops; an answer for an older query
   /// is dropped. No @ at the cursor (or no project): no list.
   void _findMention() {
@@ -318,8 +328,9 @@ class _ChatScreenState extends State<ChatScreen> {
       List<String> files;
       try {
         files = await agent.features.findFiles(m.query);
-      } catch (_) {
+      } catch (e) {
         files = const [];
+        _showSuggestError(e);
       }
       if (mounted && ask == _mentionAsk && mentionQuery == m.query) setState(() => mentionFiles = files);
     });
@@ -338,7 +349,9 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final list = await agent.features.slashCommands();
       if (mounted) setState(() => slash = list);
-    } catch (_) {}
+    } catch (e) {
+      _showSuggestError(e);
+    }
   }
 
   /// A message is on its way to the host: Send shows a spinner and a second tap does nothing, so the same text is
