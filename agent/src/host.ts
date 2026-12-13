@@ -1722,7 +1722,10 @@ async function reopenSession() {
 	if (s.isStreaming) throw new Error("Wait for the agent to finish first");
 	const file = s.sessionFile;
 	const cwd = s.sessionManager.getCwd();
-	await openSession(file ? SessionManager.open(file, undefined, cwd) : SessionManager.create(cwd), { keepCompanion: true });
+	// A chat with no message yet has no file: pi's open() on that path makes a fresh session id (the path is kept),
+	// which would drop what is kept per chat (vision consent, the companion's link). The manager is reused instead.
+	const manager = file && existsSync(file) ? SessionManager.open(file, undefined, cwd) : s.sessionManager;
+	await openSession(manager, { keepCompanion: true });
 }
 
 /**
