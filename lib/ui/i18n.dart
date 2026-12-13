@@ -149,6 +149,8 @@ const _id = <String, String>{
   'Teal': 'Hijau toska',
   'More': 'Lainnya',
   'Invalid name': 'Nama tidak valid',
+  'Skipped attachment: {name} has an unusable name.':
+      'Lampiran dilewati: {name} tidak dapat dipakai sebagai nama file.',
   '{name} already exists': '{name} sudah ada',
   'name': 'nama',
   'No chats yet. Tap + to start one.': 'Belum ada chat. Ketuk + untuk memulai.',

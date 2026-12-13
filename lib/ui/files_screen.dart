@@ -172,7 +172,11 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
   /// the folder picker still reaches every folder.
   AgentFs get fs {
     final mine = agent.fs;
-    if (mine is LocalFs && mine.root == null && _root.isNotEmpty) return LocalFs(root: _root);
+    // Only the real phone file access is fenced; a fake or custom AgentFs (golden tests, a subclass with its own
+    // list) is used as it is, so wrapping never drops the behaviour it was given for.
+    if (mine.runtimeType == LocalFs && mine is LocalFs && mine.root == null && _root.isNotEmpty) {
+      return LocalFs(root: _root);
+    }
     return mine;
   }
 
