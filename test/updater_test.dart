@@ -20,4 +20,62 @@ void main() {
     expect(UpdateDownload({'status': 'failed', 'reason': 1006}).reasonText, 'Not enough storage space');
     expect(UpdateDownload(const {}).active, isFalse);
   });
+
+  test('parseRelease reads the sha256 digest and HTTPS url', () {
+    final release = parseRelease(
+      _releaseJson(),
+      abis: const ['arm64-v8a'],
+      repo: 'owner/repo',
+    );
+    expect(release, isNotNull);
+    expect(release!.version, '1.0.138');
+    expect(release.assetName, 'griphub-1.0.138-arm64-v8a.apk');
+    expect(release.assetUrl, 'https://example.test/apk');
+    expect(release.sha256, 'abcd');
+  });
+
+  test('parseRelease refuses a release without a sha256 digest', () {
+    expect(
+      () => parseRelease(_releaseJson(digest: null), abis: const ['arm64-v8a'], repo: 'owner/repo'),
+      throwsFormatException,
+    );
+    expect(
+      () => parseRelease(_releaseJson(digest: 'md5:abcd'), abis: const ['arm64-v8a'], repo: 'owner/repo'),
+      throwsFormatException,
+    );
+  });
+
+  test('parseRelease refuses an update that is not served over HTTPS', () {
+    expect(
+      () => parseRelease(
+        _releaseJson(url: 'http://example.test/griphub.apk'),
+        abis: const ['arm64-v8a'],
+        repo: 'owner/repo',
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test('parseRelease ignores releases without an APK for this phone', () {
+    expect(
+      parseRelease({'tag_name': 'v1.0.138', 'assets': const []}, abis: const ['arm64-v8a'], repo: 'owner/repo'),
+      isNull,
+    );
+    expect(parseRelease(_releaseJson(), abis: const ['x86_64'], repo: 'owner/repo'), isNull);
+  });
 }
+
+Map<String, dynamic> _releaseJson({Object? digest = 'sha256:ABCD', String url = 'https://example.test/apk'}) => {
+  'tag_name': 'v1.0.138',
+  'body': 'Notes',
+  'html_url': 'https://example.test/releases/v1.0.138',
+  'assets': [
+    {
+      'name': 'griphub-1.0.138-arm64-v8a.apk',
+      'browser_download_url': url,
+      'size': 1234,
+      'digest': digest,
+    },
+  ],
+  'published_at': '2026-01-02T03:04:05Z',
+};
