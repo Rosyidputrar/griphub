@@ -197,6 +197,10 @@ class _ViewerBodyState extends State<_ViewerBody> {
   }
 }
 
+/// The width in physical pixels to decode a picture drawn at [logicalWidth] dp: exactly what the screen's pixel
+/// density draws, never the file's own size. A camera picture is 4000 px wide; a 160 dp bubble needs 480.
+int thumbWidth(BuildContext context, double logicalWidth) => (logicalWidth * MediaQuery.devicePixelRatioOf(context)).round();
+
 /// A picture on the agent's machine ([fs]). On the phone it is shown straight from disk; on a server it is fetched to
 /// the phone once (kept while unchanged), and anything over [maxBytes] or unreadable shows [errorBuilder].
 class AgentImage extends StatefulWidget {
@@ -208,6 +212,7 @@ class AgentImage extends StatefulWidget {
     this.width,
     this.height,
     this.fit,
+    this.cacheWidth,
     required this.errorBuilder,
   });
   final AgentFs fs;
@@ -216,6 +221,10 @@ class AgentImage extends StatefulWidget {
   final double? width;
   final double? height;
   final BoxFit? fit;
+
+  /// Physical pixels to decode at. Defaults to [width] × the screen's pixel density, so a thumbnail never decodes the
+  /// whole picture. Leave null with a null [width] to show a picture at its own size (a full-screen viewer).
+  final int? cacheWidth;
   final Widget Function(BuildContext context, Object error, StackTrace? stack) errorBuilder;
 
   @override
@@ -240,7 +249,7 @@ class _AgentImageState extends State<AgentImage> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.fs.isLocal) return _image(widget.path);
+    if (widget.fs.isLocal) return _image(context, widget.path);
     _phonePath ??= _fetch();
     return FutureBuilder<String>(
       future: _phonePath,
@@ -255,18 +264,23 @@ class _AgentImageState extends State<AgentImage> {
             ),
           );
         }
-        return _image(snap.data!);
+        return _image(context, snap.data!);
       },
     );
   }
 
-  Widget _image(String path) => Image.file(
-    File(path),
-    width: widget.width,
-    height: widget.height,
-    fit: widget.fit,
-    errorBuilder: widget.errorBuilder,
-  );
+  Widget _image(BuildContext context, String path) {
+    final width = widget.width;
+    return Image.file(
+      File(path),
+      width: width,
+      height: widget.height,
+      fit: widget.fit,
+      // A thumbnail decodes at the size it is drawn, not at the picture's own.
+      cacheWidth: widget.cacheWidth ?? (width == null ? null : thumbWidth(context, width)),
+      errorBuilder: widget.errorBuilder,
+    );
+  }
 }
 
 /// File facts when there is nothing to preview (or the preview failed).

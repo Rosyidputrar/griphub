@@ -14,6 +14,7 @@ import '../agent/agent_fs.dart';
 import '../agent/features.dart';
 import '../agent/sent_attachments.dart';
 import '../agent/updater.dart' show formatBytes;
+import 'attachment_viewer.dart';
 import 'i18n.dart';
 import 'changes_screen.dart';
 import 'code_view.dart';
@@ -304,7 +305,14 @@ class AttachmentStrip extends StatelessWidget {
                 child: a.isPasted
                     ? GestureDetector(onTap: onOpen == null ? null : () => onOpen!(a), child: _PastedChip(attachment: a))
                     : a.isImage
-                    ? Image.file(File(a.path), width: 56, height: 56, fit: BoxFit.cover)
+                    ? Image.file(
+                        File(a.path),
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                        // 56 dp on screen, not the camera picture's 4000 px.
+                        cacheWidth: thumbWidth(context, 56),
+                      )
                     : Container(
                         width: 120,
                         height: 56,
