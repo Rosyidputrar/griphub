@@ -10,6 +10,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import { readSecureJson, writeSecureJson } from "./secure.js";
+import { untrusted } from "./untrusted.js";
 
 export interface McpServerConfig {
 	id: string;
@@ -223,10 +224,11 @@ export class Mcp {
 					parameters: Type.Unsafe(t.inputSchema ?? { type: "object", properties: {} }),
 					async execute(_id: string, params: any) {
 						const result: any = await l.client.callTool({ name: t.name, arguments: params ?? {} });
+						const source = `mcp:${s.name}:${t.name}`;
 						const content = (result.content ?? []).map((c: any) =>
 							c.type === "image"
 								? { type: "image", data: c.data, mimeType: c.mimeType }
-								: { type: "text", text: c.type === "text" ? c.text : JSON.stringify(c) },
+								: { type: "text", text: c.type === "text" ? untrusted(source, c.text) : untrusted(source, JSON.stringify(c)) },
 						);
 						if (result.isError) throw new Error(content.map((c: any) => c.text ?? "").join("\n") || "MCP tool failed");
 						return { content: content.length ? content : [{ type: "text", text: "(no output)" }], details: undefined };

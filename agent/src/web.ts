@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { Agent, fetch as undiciFetch } from "undici";
 import { KeyError, withKeys } from "./keyring.js";
+import { untrusted } from "./untrusted.js";
 
 const UA =
 	"Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36";
@@ -1075,7 +1076,7 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				const body = results
 					.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ""}`)
 					.join("\n\n");
-				return text(`Results for "${params.query}" (${engine}):\n\n${body}`);
+				return text(`Results for "${params.query}" (${engine}):\n\n${untrusted("web_search", body)}`);
 			},
 		},
 		{
@@ -1118,7 +1119,7 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				]
 					.filter(Boolean)
 					.join("\n");
-				return text(`${head}\n\n${chunk}`);
+				return text(untrusted(`web_fetch:${page.url}`, `${head}\n\n${chunk}`));
 			},
 		},
 		{
