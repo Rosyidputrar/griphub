@@ -7,6 +7,7 @@ import 'package:griphub_agent/agent/agent_backend.dart';
 import 'package:griphub_agent/agent/agent_client.dart';
 import 'package:griphub_agent/agent/remote_profile.dart';
 
+import 'support/fake_backup_key_vault.dart';
 import 'support/remote_rig.dart';
 
 /// Automatic server backups end to end (agent/src/autobackup.ts, lib/agent/remote_mode.dart): the app turns them on
@@ -14,9 +15,21 @@ import 'support/remote_rig.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  const vault = FakeBackupKeyVault();
+
   setUp(() {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(PlatformBackend.method, (call) async => null);
+    // The phone's Keystore, stood in for: remote_mode seals the backup key through this channel.
+    messenger.setMockMethodCallHandler(PlatformBackend.method, (call) async {
+      final args = call.arguments is Map ? (call.arguments as Map).cast<String, Object?>() : const <String, Object?>{};
+      switch (call.method) {
+        case 'sealBackupKey':
+          return vault.seal(args['key'] as String);
+        case 'openBackupKey':
+          return vault.open(args['sealed'] as String);
+      }
+      return null;
+    });
     addTearDown(() => messenger.setMockMethodCallHandler(PlatformBackend.method, null));
   });
 
@@ -37,8 +50,12 @@ void main() {
     await remote.setAutoBackup(true);
     final key = remote.profile!.backupKey!;
     expect(key, matches(RegExp(r'^[0-9a-f]{64}$')));
-    // Kept with the profile, so it is there after the app restarts.
-    expect(RemoteProfileStore(File('${rig.app.path}/.griphub/remote.json')).load()!.backupKey, key);
+    // Kept with the profile, sealed, so it is there after the app restarts — and never in the file in the clear.
+    final file = File('${rig.app.path}/.griphub/remote.json');
+    expect(file.readAsStringSync().contains(key), isFalse, reason: 'the key is sealed in remote.json');
+    final back = await RemoteProfileStore(file, vault: vault).loadSecured();
+    expect(back!.backupKey, key);
+    expect(back.backupKeySealed, isNotEmpty);
     expect(remote.autoBackup!['enabled'], isTrue);
 
     final fetched = await remote.backupNow(force: true);
