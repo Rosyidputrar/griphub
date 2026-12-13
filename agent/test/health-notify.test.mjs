@@ -124,10 +124,12 @@ const good = { url: "https://ntfy.example.com", topic: "griphub-abc12345" };
 
 test("a config is valid or says what is wrong with it", () => {
 	assert.equal(checkConfig(good), null);
-	assert.equal(checkConfig({ url: "http://10.0.0.5:8080", topic: "a-long-topic-1" }), null);
+	// Plain http to another machine leaks the push on the way; only a server on this phone may use it (NET-04).
+	assert.match(checkConfig({ url: "http://10.0.0.5:8080", topic: "a-long-topic-1" }), /https:\/\//);
+	assert.equal(checkConfig({ url: "http://127.0.0.1:8080", topic: "a-long-topic-1" }), null);
 	assert.match(checkConfig(null) , /both needed/);
 	assert.match(checkConfig({ url: "https://x" }) , /both needed/);
-	assert.match(checkConfig({ url: "ftp://x", topic: "abcdefgh" }) , /https:\/\/ or http:\/\//);
+	assert.match(checkConfig({ url: "ftp://x", topic: "abcdefgh" }) , /https:\/\//);
 	assert.match(checkConfig({ url: "nonsense", topic: "abcdefgh" }) , /not a valid URL/);
 	assert.match(checkConfig({ url: "https://x", topic: "short" }) , /8 to 64/);
 	assert.match(checkConfig({ url: "https://x", topic: "has spaces in it" }) , /8 to 64/);

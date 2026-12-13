@@ -30,6 +30,12 @@ let endpoint: string | null = null;
 let endpointHost: string | null = null;
 const cache = new Map<string, { addresses: { address: string; family: number }[]; expires: number }>();
 
+/** Whether [host] is this machine, where plain http does not leave the device. */
+function isLoopbackHost(host: string): boolean {
+	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+	return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h);
+}
+
 /** Error message for a custom DoH URL, or null when it is usable. Empty means "off". */
 export function validateCustomDohUrl(url: string): string | null {
 	const trimmed = url.trim();
@@ -40,7 +46,11 @@ export function validateCustomDohUrl(url: string): string | null {
 	} catch {
 		return "Not a valid URL";
 	}
-	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "DoH URL must use http(s)";
+	// Plain http would let anyone on the way read or rewrite every name the phone resolves (NET-04). Only a resolver
+	// on this machine may use it.
+	if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
+		return "DoH URL must use https (http only for a resolver on this phone)";
+	}
 	if (!parsed.hostname) return "DoH URL needs a hostname";
 	return null;
 }
