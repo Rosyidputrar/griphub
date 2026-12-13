@@ -18,8 +18,10 @@ async function bundle(name) {
 	await build({ entryPoints: [join(here, "..", "src", `${name}.ts`)], outfile, bundle: true, platform: "node", format: "esm", packages: "external", logLevel: "error" });
 	return import(pathToFileURL(outfile).href);
 }
-// secure.ts refuses to write tokens in plaintext; it reads the key once, at import.
+// secure.ts no longer reads the key at import (SEC-01): initialize it for every bundle (the key lives on globalThis).
 process.env.GRIPHUB_STORE_KEY = "ab".repeat(32);
+const secure = await bundle("secure");
+secure.initStoreKeyFromEnv();
 const { Integrations, GithubAuthError } = await bundle("integrations");
 
 const HOUR = 3600_000;

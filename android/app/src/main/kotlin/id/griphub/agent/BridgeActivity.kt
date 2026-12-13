@@ -179,8 +179,8 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                             try {
                                 @Suppress("UNCHECKED_CAST")
                                 val extra = (call.arguments as? Map<String, String>) ?: emptyMap()
-                                // The store key goes to the agent host only, never to shells.
-                                AgentRuntime.start(applicationContext, extra + ("GRIPHUB_STORE_KEY" to SecureKey.hex(applicationContext)))
+                                // The store key goes over stdin, never into the host's environment (SEC-01).
+                                AgentRuntime.start(applicationContext, SecureKey.hex(applicationContext), extra)
                                 runOnUiThread { result.success(AgentRuntime.paths(applicationContext)) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("start_failed", e.message, null) }

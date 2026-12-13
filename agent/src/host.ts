@@ -51,6 +51,7 @@ import { PodmanBox } from "./podmanbox.js";
 import { Preview } from "./preview.js";
 import { CustomProviders, fetchModels, generateImage, GRIPHUB_API, GRIPHUB_BASE_URL, GRIPHUB_ID, ImageError, listImageModels } from "./providers.js";
 import { type RunSession, Runner } from "./runs.js";
+import { hasStoreKey, initStoreKey, initStoreKeyFromEnv } from "./secure.js";
 import { onStoreProblem, storeProblemMessage } from "./state.js";
 import { serialQueue, swapSession } from "./sessionswap.js";
 import { startWatchdog } from "./watchdog.js";
@@ -3080,6 +3081,63 @@ async function shutdown(code = 0) {
 const restartGate = new RestartGate({ isIdle, exit: () => void shutdown(0), pollMs: Number(process.env.GRIPHUB_RESTART_POLL_MS) || undefined });
 
 // ---------------------------------------------------------------------------
+// The store key: a handshake on stdin, never the environment (SEC-01)
+
+/**
+ * How long a phone host waits for the app's first record before starting without a key. The app writes it as soon as
+ * the process is up, well before `ready`; the wait is only a guard against a client that never sends one.
+ */
+const STORE_KEY_WAIT_MS = 5_000;
+
+let storeKeySeen = false;
+let storeKeyArrived: (() => void) | undefined;
+const storeKeyReady = new Promise<void>((resolve) => {
+	storeKeyArrived = resolve;
+});
+
+/**
+ * Handles `{"type":"store_key","key":"<64 hex>"}`, the first record the app sends. The key is taken here, before any
+ * store is read or any command is run, and is never logged: a bad record is reported without its value.
+ */
+function takeStoreKey(cmd: Record<string, any>): boolean {
+	if (cmd.type !== "store_key") return false;
+	const ok = initStoreKey(cmd.key);
+	storeKeySeen = true;
+	if (!ok) log("store key: the handshake did not carry a 64-hex key; starting without one.");
+	if (typeof cmd.id === "number") send({ type: "response", id: cmd.id, ok: true, data: { initialized: hasStoreKey() } });
+	storeKeyArrived?.();
+	return true;
+}
+
+/** Waits for the handshake, or gives up after STORE_KEY_WAIT_MS so a client without one still gets a host. */
+async function waitForStoreKey() {
+	if (storeKeySeen || hasStoreKey()) return;
+	await Promise.race([storeKeyReady, new Promise<void>((resolve) => void setTimeout(resolve, STORE_KEY_WAIT_MS).unref())]);
+	if (!hasStoreKey()) log("store key: none arrived over stdin; starting without one.");
+}
+
+/** Lines that came before the handshake and setup: commands wait here, the key does not. */
+const earlyLines: string[] = [];
+let earlyDone = false;
+
+function firstLine(line: string) {
+	try {
+		const cmd = JSON.parse(line);
+		if (cmd && typeof cmd === "object" && !Array.isArray(cmd) && takeStoreKey(cmd)) return;
+	} catch {
+		// Not JSON: the hub says so once commands are being read.
+	}
+	if (earlyDone) stdio?.receive(line);
+	else earlyLines.push(line);
+}
+
+/** After `ready`: answer what arrived while the host was starting, in order. */
+function releaseEarlyCommands() {
+	earlyDone = true;
+	for (const line of earlyLines.splice(0)) stdio?.receive(line);
+}
+
+// ---------------------------------------------------------------------------
 // Startup
 
 async function main() {
@@ -3109,6 +3167,27 @@ async function main() {
 	// would leave it behind, so it is swept here.
 	for (const f of readdirSync(stateDir)) {
 		if (/^restore-\d+\.zip$/.test(f)) rmSync(join(stateDir, f), { force: true });
+	}
+
+	// The store key comes first, before anything reads a secure store. On the phone the app sends it as the first
+	// protocol record (SEC-01: it must never sit in this process's environment, where the agent's own shells, same
+	// UID, could read it from /proc/<pid>/environ). A server daemon has no app to send one: its key is in
+	// ~/.griphub/env, and only this branch ever reads that variable.
+	if (server) {
+		initStoreKeyFromEnv();
+	} else {
+		// Never read on the phone, and never passed on: if a caller still put it here, it must not reach this host's
+		// shells either. The key only comes over stdin.
+		delete process.env.GRIPHUB_STORE_KEY;
+		// Read stdin from the first byte: the key is taken out of the stream, every other command waits for `ready`.
+		const lines = new LineBuffer();
+		process.stdin.setEncoding("utf8");
+		process.stdin.on("data", (chunk: string) => {
+			for (const line of lines.push(chunk)) firstLine(line);
+		});
+		// The app closed our stdin: it is done with us.
+		process.stdin.on("end", () => void shutdown(0));
+		await waitForStoreKey();
 	}
 
 	// Route every lookup through DNS-over-HTTPS (configurable in settings; a server defaults to its own resolver).
@@ -3316,15 +3395,9 @@ async function main() {
 		await listenOnSocket(hub, listenPath);
 		log(`listening on ${listenPath}`);
 	} else {
-		// Split on LF only; readline would also split on U+2028/U+2029.
-		const lines = new LineBuffer();
-		process.stdin.setEncoding("utf8");
-		process.stdin.on("data", (chunk: string) => {
-			for (const line of lines.push(chunk)) stdio?.receive(line);
-		});
-		// The app closed our stdin: it is done with us.
-		process.stdin.on("end", () => void shutdown(0));
 		hub.setReady(readyRecord);
+		// Commands that arrived while the host was starting (after the key) are answered now, in order.
+		releaseEarlyCommands();
 	}
 	// A server is watched for a filling disk; a phone's storage is the user's business (the `health` command still
 	// answers there).

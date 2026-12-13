@@ -10,7 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 let out;
 
 /** The module src/<name>.ts, bundled once per test file (packages stay external, as in build.mjs). */
-export async function bundle(name) {
+async function buildModule(name) {
 	if (!out) {
 		mkdirSync(join(here, "..", "build"), { recursive: true });
 		out = mkdtempSync(join(here, "..", "build", "test-"));
@@ -19,6 +19,26 @@ export async function bundle(name) {
 	const outfile = join(out, `${name.replace(/\W/g, "_")}.mjs`);
 	await build({ entryPoints: [join(here, "..", "src", `${name}.ts`)], outfile, bundle: true, platform: "node", format: "esm", packages: "external", logLevel: "error" });
 	return import(pathToFileURL(outfile).href);
+}
+
+let secureModule;
+
+/**
+ * secure.ts no longer reads the store key at import (SEC-01): the host gets it from the app's handshake. A test that
+ * set GRIPHUB_STORE_KEY means "use this key"; the first bundle initializes it once for every bundled copy, because the
+ * key lives on globalThis. See store.test.mjs for the module's own no-key behaviour.
+ */
+async function initStoreKeyFromTestEnv() {
+	const hex = process.env.GRIPHUB_STORE_KEY;
+	if (!hex) return;
+	secureModule ??= await buildModule("secure");
+	secureModule.initStoreKeyFromEnv();
+}
+
+/** The module src/<name>.ts, bundled once per test file, with the test's store key initialized when it set one. */
+export async function bundle(name) {
+	await initStoreKeyFromTestEnv();
+	return buildModule(name);
 }
 
 /** A fresh temporary directory that is removed when the test finishes. Short: unix socket paths are limited. */
