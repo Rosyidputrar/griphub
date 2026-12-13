@@ -225,7 +225,8 @@ object Updater {
     /** Lets the user know when a download finishes while the app is in the background. */
     fun onDownloadComplete(context: Context, id: Long) {
         val prefs = prefs(context)
-        if (id != prefs.getLong("id", -1)) return
+        // -1 is DownloadManager's "no extra": it must not match a missing stored id by itself.
+        if (id < 0 || id != prefs.getLong("id", -1)) return
         val ok = status(context)["status"] == "done"
         val version = prefs.getString("version", "") ?: ""
         Notifications.post(

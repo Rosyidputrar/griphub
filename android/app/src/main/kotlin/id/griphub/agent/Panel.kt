@@ -205,6 +205,11 @@ class PanelActivity : BridgeActivity() {
  * the selection in a new chat. The engine is not touched here.
  */
 class ProcessTextActivity : Activity() {
+    companion object {
+        /** A selection larger than this is not something a text menu sends; refuse it instead of copying it around. */
+        private const val MAX_TEXT = 64 * 1024
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Exported and no window of its own: a touch that passed through an overlay must not trigger it.
@@ -218,6 +223,13 @@ class ProcessTextActivity : Activity() {
         }
         val text = source.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
         if (text.isNullOrBlank()) {
+            finish()
+            return
+        }
+        // Exported: another app controls this extra. A normal selection is far smaller; a huge one is refused with
+        // RESULT_CANCELED (the caller sees the action as cancelled, not as an empty replacement).
+        if (text.length > MAX_TEXT) {
+            setResult(RESULT_CANCELED)
             finish()
             return
         }
