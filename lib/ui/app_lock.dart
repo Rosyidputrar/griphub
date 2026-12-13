@@ -74,6 +74,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     try {
       if (!await auth.isDeviceSupported()) {
         // Nothing to check against; don't lock people out of their own app.
+        if (!mounted) return;
         setState(() => locked = false);
         return;
       }

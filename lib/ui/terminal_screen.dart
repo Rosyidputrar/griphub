@@ -682,7 +682,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ),
           const SizedBox(width: 4),
         ],
-        bottom: PreferredSize(preferredSize: const Size.fromHeight(49), child: _tabStrip(p)),
+        bottom: PreferredSize(preferredSize: const Size.fromHeight(57), child: _tabStrip(p)),
       ),
       body: error != null && s == null
           ? Center(child: Text('${tr('Could not start a shell')}: ${friendlyError(error)}'))
@@ -856,7 +856,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           borderRadius: BorderRadius.circular(Radii.lg),
           onTap: onTap,
           onLongPress: onLongPress,
-          child: SizedBox(height: 32, child: child),
+          child: SizedBox(height: 48, child: child),
         ),
       ),
     );
@@ -865,11 +865,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
-          height: 48,
+          height: 56,
           child: ListView(
             controller: tabScroll,
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
             children: [
               for (var i = 0; i < sessions.length; i++)
                 Builder(
@@ -901,11 +901,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                             button: true,
                             label: tr('Close tab'),
                             child: InkResponse(
-                              radius: 18,
+                              radius: 24,
                               onTap: () => _confirmClose(i),
                               child: SizedBox(
-                                width: 34,
-                                height: 32,
+                                width: 48,
+                                height: 48,
                                 child: Icon(LucideIcons.x, size: 14, color: on ? p.inverse : p.muted),
                               ),
                             ),

@@ -118,6 +118,8 @@ class PanelActivity : BridgeActivity() {
             writable = it.getBoolean(STATE_WRITABLE)
         }
         super.onCreate(savedInstanceState)
+        // BridgeActivity sets this too; explicit here so the panel never accepts a touch through an overlay.
+        window.decorView.filterTouchesWhenObscured = true
         val metrics = resources.displayMetrics
         window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, (metrics.heightPixels * HEIGHT).toInt())
         window.setGravity(Gravity.BOTTOM)
@@ -205,6 +207,8 @@ class PanelActivity : BridgeActivity() {
 class ProcessTextActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Exported and no window of its own: a touch that passed through an overlay must not trigger it.
+        window.decorView.filterTouchesWhenObscured = true
         // Exported: only a text selection is passed on, as a fresh intent with just its text (never another action or
         // anything else the caller put in).
         val source = intent
@@ -244,6 +248,8 @@ class ProcessTextActivity : Activity() {
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Exported and no window of its own: a touch that passed through an overlay must not trigger it.
+        window.decorView.filterTouchesWhenObscured = true
         // Exported: only a share goes on, as a fresh intent with what a share carries (text, subject, one content://
         // stream that is not this app's own). Nothing else the caller put in reaches the panel or the app.
         val share = cleanShare(this, intent)
