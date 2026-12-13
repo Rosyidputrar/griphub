@@ -5,9 +5,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { Agent, fetch as undiciFetch } from "undici";
 import { bundle } from "./helpers.mjs";
 
-const { isPrivateAddress, assertPublicUrl, webFetch } = await bundle("web");
+const { isPrivateAddress, assertPublicUrl, webFetch, pinnedLookup, assertNoSecretInUrl, webTools } = await bundle("web");
 
 test("which addresses are private", () => {
 	for (const ip of [
@@ -94,4 +95,99 @@ test("an address of this machine is refused before anything is sent (a real serv
 	} finally {
 		await new Promise((done) => server.close(done));
 	}
+});
+
+test("a name that answers public, then private, is resolved once and the connection is pinned to the public address", async () => {
+	let calls = 0;
+	// The first lookup is the check; the second would be the attack. It must never happen.
+	const rebinding = async () => (++calls === 1 ? ["93.184.216.34"] : ["10.0.0.5"]);
+	const { fetchFn } = fake({ "https://rebind.example/": [200, "public page"] });
+	const pinned = [];
+	const page = await webFetch("https://rebind.example/", undefined, {
+		fetch: fetchFn,
+		resolve: rebinding,
+		dispatcher: (addresses) => {
+			pinned.push(addresses);
+			return { close: async () => {} };
+		},
+	});
+	assert.equal(page.text, "public page");
+	assert.equal(calls, 1, "the name was resolved exactly once");
+	assert.deepEqual(pinned, [["93.184.216.34"]], "the dispatcher was given the checked address");
+
+	// What the pinned connection asks for: the checked IP, not a fresh lookup of the name.
+	const lookup = pinnedLookup(pinned[0]);
+	const seen = await new Promise((ok, fail) => lookup("rebind.example", { all: true }, (e, a) => (e ? fail(e) : ok(a))));
+	assert.deepEqual(seen, [{ address: "93.184.216.34", family: 4 }]);
+});
+
+test("the pinned dispatcher connects to the checked IP and keeps the hostname for the Host header", async () => {
+	const server = createServer((req, res) => res.end(`HOST=${req.headers.host}`));
+	await new Promise((r) => server.listen(0, "127.0.0.1", r));
+	const port = server.address().port;
+	const agent = new Agent({ connect: { lookup: pinnedLookup(["127.0.0.1"]) } });
+	try {
+		// A name that does not resolve at all: only the pinned address can make this connect.
+		const res = await undiciFetch(`http://rebind.example:${port}/`, { dispatcher: agent });
+		assert.equal(await res.text(), `HOST=rebind.example:${port}`);
+	} finally {
+		await agent.close();
+		await new Promise((done) => server.close(done));
+	}
+});
+
+test("every redirect hop is pinned to the addresses checked for that hop", async () => {
+	const { fetchFn } = fake({
+		"https://a.example/start": [301, "https://b.example/one"],
+		"https://b.example/one": [200, "done"],
+	});
+	const pinned = [];
+	await webFetch("https://a.example/start", undefined, {
+		fetch: fetchFn,
+		resolve: publicOnly,
+		dispatcher: (addresses) => {
+			pinned.push(addresses);
+			return { close: async () => {} };
+		},
+	});
+	assert.deepEqual(pinned, [["93.184.216.34"], ["93.184.216.35"]]);
+});
+
+test("URLs that visibly carry a credential are refused before they are fetched", async () => {
+	const secrets = [
+		"https://public.example/page?token=0123456789abcdef0123456789abcdef",
+		"https://public.example/page?api_key=sk-live-abcdefghijklmnopqrstuvwx",
+		"https://public.example/page?password=correct-horse-battery-staple",
+		"https://public.example/callback?access_token=eyJhbGciOiJIUzI1NiJ9.abcdefghijklmnop",
+		"https://public.example/reset/0123456789abcdef0123456789abcdef/",
+		"https://public.example/x?q=QUJDREVGR0hJSktMTU5PqRSTVV2WXl0MTIzNDU2",
+	];
+	for (const u of secrets) {
+		const { fetchFn, asked } = fake({});
+		await assert.rejects(webFetch(u, undefined, { fetch: fetchFn, resolve: publicOnly }), /credential/, u);
+		assert.equal(asked.length, 0, `${u}: nothing was sent`);
+	}
+	for (const u of [
+		"https://public.example/page?key=value",
+		"https://public.example/doc?token=short",
+		"https://public.example/getting-started-with-the-api",
+		"https://public.example/page?id=12345",
+		"https://public.example/release-2026-12-13",
+		"https://github.com/org/repo/commit/0123456789abcdef0123456789abcdef01234567",
+	]) {
+		assert.doesNotThrow(() => assertNoSecretInUrl(new URL(u)), u);
+	}
+});
+
+test("web_fetch and web_screenshot refuse internal URLs before the crawler or renderer sees them", async () => {
+	const keys = { s1: ["test-key"], s1Crawl: true, s1Screenshot: true, s1Search: false, tinyfish: [], tinyfishSearch: false, brave: [], tavily: [], openaiSearch: false, anthropicSearch: false };
+	const tools = webTools(() => keys, () => "/tmp");
+	const byName = (name) => tools.find((t) => t.name === name);
+	await assert.rejects(byName("web_fetch").execute("id", { url: "http://127.0.0.1:9200/" }), /private or local/);
+	await assert.rejects(byName("web_fetch").execute("id", { url: "http://169.254.169.254/latest/meta-data/" }), /private or local/);
+	await assert.rejects(byName("web_screenshot").execute("id", { url: "http://[::1]:3000/" }), /private or local/);
+	await assert.rejects(
+		byName("web_fetch").execute("id", { url: "https://public.example/page?token=0123456789abcdef0123456789abcdef" }),
+		/credential/,
+	);
 });
