@@ -616,8 +616,10 @@ const promptQueue = new PromptQueue(
 /** One chat switch or rebuild at a time (sessionswap.ts). */
 const oneSwitch = serialQueue();
 
-function openSession(sessionManager: SessionManager) {
+function openSession(sessionManager: SessionManager, opts: { keepCompanion?: boolean } = {}) {
 	return oneSwitch(async () => {
+		// Rebuilding the same chat (a setting, shell or MCP change) is not leaving it: the companion stays on it.
+		const keepCompanion = !!opts.keepCompanion && !!session && companionSession === session.sessionId;
 		// The new session is built before the old one is let go of: a build that fails leaves the open chat as it was.
 		let modelFallbackMessage: string | undefined;
 		await swapSession({
@@ -632,7 +634,7 @@ function openSession(sessionManager: SessionManager) {
 			},
 			retire: () => {
 				// The screen companion belongs to the chat it was started in: leaving that chat ends it, recorded there.
-				if (session && companionSession === session.sessionId) {
+				if (!keepCompanion && session && companionSession === session.sessionId) {
 					session.sessionManager.appendCustomMessageEntry(COMPANION_RECORD, "Screen companion stopped: the chat was left.", true, { event: "stop", at: Date.now() });
 					send({ type: "companion", sessionId: companionSession, event: "stop" });
 					companionSession = null;
@@ -648,6 +650,8 @@ function openSession(sessionManager: SessionManager) {
 			},
 			install: (next) => {
 				session = next;
+				// A rebuilt chat can get a new id (one with no file yet); the companion follows the chat, not the id.
+				if (keepCompanion && companionSession !== null) companionSession = next.sessionId;
 				unsubscribe = next.subscribe((event) => {
 					send({ type: "event", event: wireEvent(event) });
 					onSessionEvent(event);
@@ -1709,7 +1713,7 @@ async function reopenSession() {
 	if (s.isStreaming) throw new Error("Wait for the agent to finish first");
 	const file = s.sessionFile;
 	const cwd = s.sessionManager.getCwd();
-	await openSession(file ? SessionManager.open(file, undefined, cwd) : SessionManager.create(cwd));
+	await openSession(file ? SessionManager.open(file, undefined, cwd) : SessionManager.create(cwd), { keepCompanion: true });
 }
 
 /**
