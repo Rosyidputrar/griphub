@@ -235,14 +235,11 @@ class _Header extends StatelessWidget {
   final Widget? trailing;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => SectionLabel(
+    label,
+    trailing: trailing,
+    // The list's rows start 4 dp in; a header with an action sits flush with that action's touch box.
     padding: EdgeInsets.fromLTRB(4, 24, 0, trailing == null ? 8 : 0),
-    child: Row(
-      children: [
-        Expanded(child: Text(label.toUpperCase(), style: Theme.of(context).textTheme.labelSmall)),
-        if (trailing != null) SectionAction(child: trailing!),
-      ],
-    ),
   );
 }
 
@@ -428,7 +425,16 @@ class _GithubConnectState extends State<_GithubConnect> {
                   children: [
                     BusySpinner(size: 12),
                     const SizedBox(width: 8),
-                    Text(tr('Waiting for you to approve on GitHub…'), style: text.bodySmall),
+                    // On a 320 dp phone at 1.3x this line overflowed its card; it wraps and centres instead.
+                    Flexible(
+                      child: Text(
+                        tr('Waiting for you to approve on GitHub…'),
+                        style: text.bodySmall,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 ),
               ],

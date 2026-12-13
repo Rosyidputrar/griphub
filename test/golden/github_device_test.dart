@@ -49,7 +49,12 @@ void main() {
     late FakeHost host;
     var polls = 0;
 
-    Future<void> open(WidgetTester tester, {Object? Function(Map<String, dynamic>)? status, Object? Function(Map<String, dynamic>)? poll}) async {
+    Future<void> open(
+      WidgetTester tester, {
+      Object? Function(Map<String, dynamic>)? status,
+      Object? Function(Map<String, dynamic>)? poll,
+      Look look = const Look(),
+    }) async {
       host = FakeHost(); // inside the fake-async zone, or replies never arrive
       polls = 0;
       host.answers['integrations'] = (_) => summary(signedIn: false);
@@ -59,7 +64,7 @@ void main() {
         return polls < 2 ? {'status': 'pending'} : {'status': 'done', 'state': summary(signedIn: true)};
       };
       host.answers['github_device_cancel'] = (_) => {'status': 'none'};
-      await pumpLook(tester, const Look(), AccountsScreen(agent: newAgent()));
+      await pumpLook(tester, look, AccountsScreen(agent: newAgent()));
       await seconds(tester, 1);
     }
 
@@ -125,6 +130,14 @@ void main() {
     testWidgets('says whose accounts these are: this phone\'s agent, or the server\'s', (tester) async {
       await open(tester, status: (_) => {'status': 'none'});
       expect(find.textContaining("These accounts are for this phone's agent"), findsOneWidget);
+    });
+
+    testWidgets('UI-02: the waiting line fits a 320 dp phone at 1.3x', (tester) async {
+      // It ran 40-46 dp past the card: a full sentence on one Row line, with no Flexible.
+      await open(tester, status: (_) => pending, look: const Look(width: 320, textScale: 1.3));
+      expect(find.text('Waiting for you to approve on GitHub…'), findsOneWidget);
+      expect(layoutErrors, isEmpty, reason: layoutErrors.join('\n'));
+      await seconds(tester, 3); // let the wait end, so no timer outlives the screen
     });
   });
 

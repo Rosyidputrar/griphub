@@ -15,7 +15,6 @@ const _allowed = {
     "replaceAll('{chat}', chat)), duration: const Duration(seconds: 3)", // a snackbar's time on screen
   ],
   'read_only_chat.dart': ['AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))'], // stops when reduced
-  'onboarding.dart': ['pages.nextPage(duration: const Duration(milliseconds: 320)'], // jumps when reduced
   'message_views.dart': ['AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))'], // stops when reduced
   'live_clock.dart': ['AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))'], // stops when reduced
 };
@@ -29,7 +28,10 @@ void main() {
       final lines = f.readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
         final l = lines[i];
-        if (!l.contains('duration: const Duration(') || l.contains('Motion.of(')) continue;
+        // `duration:` (and `transitionDuration:` / `reverseTransitionDuration:`, which a case-sensitive
+        // substring check used to miss) with a literal time, unless it is already gated by Motion.of.
+        final literal = RegExp(r'(?:transitionDuration|reverseTransitionDuration|duration): const Duration\(').hasMatch(l);
+        if (!literal || l.contains('Motion.of(')) continue;
         if ((_allowed[name] ?? const []).any(l.contains)) continue;
         found.add('$name:${i + 1}: ${l.trim()}');
       }

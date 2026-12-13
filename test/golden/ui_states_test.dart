@@ -291,6 +291,34 @@ void motionTests() {
       expect(swap.duration, reduced ? Duration.zero : const Duration(milliseconds: 150));
     });
   }
+
+  testWidgets('MOT-01: with animations off a reply is not typed at all, it is simply there', (tester) async {
+    FakeHost();
+    var grew = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: NotificationListener<TranscriptGrew>(
+            onNotification: (_) {
+              grew++;
+              return true;
+            },
+            child: const TypewriterMarkdown(text: 'Selesai ditulis.', live: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Selesai ditulis.'), findsOneWidget);
+    expect(find.textContaining('▍'), findsNothing, reason: 'no caret: nothing is being typed');
+    expect(tester.hasRunningAnimations, isFalse, reason: 'no ticker');
+    expect(grew, 0, reason: 'no forced auto-scroll while a reply streams');
+  });
 }
 
 void chatsListTests() {

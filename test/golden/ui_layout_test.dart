@@ -144,6 +144,16 @@ void firstRunTests() {
     });
   }
 
+  testWidgets('MOT-10: a double tap on Next moves one slide, not two', (tester) async {
+    FakeHost();
+    await pumpLook(tester, const Look(), OnboardingScreen(agent: newAgent()));
+    await tester.tap(find.text('Next'));
+    await tester.pump(const Duration(milliseconds: 40)); // mid-slide: nextPage would already target page 3
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Page 2 of 3'), findsOneWidget);
+  });
+
   for (final look in const [Look(language: 'id', width: 320, textScale: 1.3), Look(width: 320, textScale: 2.0)]) {
     testWidgets('UI-03: the API key screen fits ${look.name}', (tester) async {
       final host = FakeHost();
