@@ -15,8 +15,8 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { createReadStream, type Stats } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, isAbsolute, join, resolve } from "node:path";
@@ -196,12 +196,12 @@ export class Preview {
 		if (rel.some((p) => p === ".." || p === "." || p.startsWith("."))) return this.fail(res, 404);
 
 		let real: string;
-		let s: Stats;
+		let before: Stats;
 		try {
 			real = await realpath(join(e.dir, ...rel));
 			if (!isInside(real, e.dir)) return this.fail(res, 404); // a link that leads out
-			s = await stat(real);
-			if (s.isDirectory()) {
+			before = await lstat(real);
+			if (before.isDirectory()) {
 				// Without the closing slash, relative links in the folder's page would resolve one level too high.
 				if (!path.endsWith("/")) {
 					res.writeHead(301, { location: `${path}/`, "cache-control": "no-store" });
@@ -209,23 +209,41 @@ export class Preview {
 				}
 				real = await realpath(join(real, "index.html"));
 				if (!isInside(real, e.dir)) return this.fail(res, 404);
-				s = await stat(real);
+				before = await lstat(real);
 			}
 		} catch {
 			return this.fail(res, 404);
 		}
-		if (!s.isFile()) return this.fail(res, 404);
+		if (!before.isFile()) return this.fail(res, 404);
+		// Open what was checked without following a link, then serve from that handle: a path swapped between
+		// realpath() and the open cannot be served, and the bytes are those of the inode whose size is announced.
+		let handle: Awaited<ReturnType<typeof open>> | undefined;
+		try {
+			handle = await open(real, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+			const st = await handle.stat();
+			if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino) {
+				await handle.close();
+				return this.fail(res, 404);
+			}
+			before = st;
+		} catch {
+			await handle?.close().catch(() => {});
+			return this.fail(res, 404);
+		}
 		res.writeHead(200, {
 			"content-type": TYPES[extname(real).toLowerCase()] ?? "application/octet-stream",
-			"content-length": s.size,
+			"content-length": before.size,
 			// The page is being edited while it is looked at.
 			"cache-control": "no-store",
 			"content-security-policy": CSP,
 			"x-content-type-options": "nosniff",
 			"referrer-policy": "no-referrer",
 		});
-		if (req.method === "HEAD") return void res.end();
-		const stream = createReadStream(real);
+		if (req.method === "HEAD") {
+			await handle.close();
+			return void res.end();
+		}
+		const stream = handle.createReadStream({ start: 0 });
 		stream.on("error", () => res.destroy());
 		res.on("close", () => stream.destroy());
 		stream.pipe(res);

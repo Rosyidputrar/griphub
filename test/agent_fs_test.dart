@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:griphub_agent/agent/agent_fs.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,6 +79,65 @@ void main() {
       expect(isValidUtf8([0xEF, 0xBB, 0xBF, 104, 105]), isTrue);
       expect(isValidUtf8([0x63, 0x61, 0x66, 0xE9]), isFalse, reason: 'Latin-1 é is not UTF-8');
       expect(isValidUtf8([0xFF, 0xFE, 0x00, 0x41]), isFalse, reason: 'UTF-16 is not UTF-8');
+    });
+  });
+
+  group('safeFileName', () {
+    test('keeps one plain segment and takes the basename of anything with a folder part', () {
+      expect(safeFileName('notes.txt'), 'notes.txt');
+      expect(safeFileName('/tmp/photo.jpg'), 'photo.jpg');
+      expect(safeFileName('../../etc/passwd'), 'passwd', reason: 'only the last segment may become a target');
+      expect(safeFileName(r'C:\Users\me\secret.txt'), 'secret.txt');
+    });
+
+    test('refuses empty, dot names and control characters', () {
+      for (final bad in [null, '', '   ', '.', '..', 'a\u0000b', 'line\nbreak']) {
+        expect(safeFileName(bad), isNull, reason: '$bad');
+      }
+    });
+  });
+
+  group('LocalFs fence and no-overwrite', () {
+    test('a link that leads out of the root is not listed, read or followed, while an unfenced LocalFs still sees it', () async {
+      final root = Directory.systemTemp.createTempSync('fence_root_');
+      final outside = Directory.systemTemp.createTempSync('fence_out_');
+      addTearDown(() {
+        root.deleteSync(recursive: true);
+        outside.deleteSync(recursive: true);
+      });
+      File('${outside.path}/secret.txt').writeAsStringSync('secret');
+      Link('${root.path}/dir-link').createSync(outside.path);
+      Link('${root.path}/file-link').createSync('${outside.path}/secret.txt');
+      File('${root.path}/inside.txt').writeAsStringSync('inside');
+
+      final fenced = LocalFs(root: root.path);
+      final entries = {for (final e in await fenced.list(root.path)) e.name: e};
+      expect(entries['dir-link']!.type, FsType.missing, reason: 'the target type is not leaked');
+      expect(entries['file-link']!.type, FsType.missing);
+      expect(entries['inside.txt']!.type, FsType.file);
+      expect(await fenced.exists('${root.path}/file-link'), isFalse);
+      expect((await fenced.stat('${root.path}/file-link')).exists, isFalse);
+      await expectLater(fenced.read('${root.path}/file-link'), throwsA(isA<FileSystemException>()));
+      await expectLater(fenced.readString('${root.path}/dir-link/secret.txt'), throwsA(isA<FileSystemException>()));
+      await expectLater(fenced.write('${root.path}/file-link', Uint8List.fromList([1])), throwsA(isA<FileSystemException>()));
+      expect(File('${outside.path}/secret.txt').readAsStringSync(), 'secret');
+
+      // The folder picker uses the unfenced form: browsing a folder the user chose must still work.
+      final open = const LocalFs();
+      final raw = {for (final e in await open.list(root.path)) e.name: e};
+      expect(raw['file-link']!.type, FsType.file);
+      expect(await open.readString('${root.path}/file-link'), 'secret');
+    });
+
+    test('rename and copy refuse a name that already exists instead of replacing it', () async {
+      final dir = Directory.systemTemp.createTempSync('no_overwrite_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      File('${dir.path}/a.txt').writeAsStringSync('A');
+      File('${dir.path}/b.txt').writeAsStringSync('B');
+      await expectLater(const LocalFs().rename('${dir.path}/a.txt', '${dir.path}/b.txt'), throwsA(isA<FileSystemException>()));
+      await expectLater(const LocalFs().copy('${dir.path}/a.txt', '${dir.path}/b.txt'), throwsA(isA<FileSystemException>()));
+      expect(File('${dir.path}/a.txt').readAsStringSync(), 'A');
+      expect(File('${dir.path}/b.txt').readAsStringSync(), 'B');
     });
   });
 }

@@ -127,6 +127,23 @@ void main() {
     expect(prompt.notices.single, contains('sent as a file'));
   });
 
+  test('preparePrompt keeps a name that looks like a path inside .attachments', () async {
+    final cwd = Directory('${root.path}/proj5')..createSync();
+    final src = File('${root.path}/escape.txt')..writeAsStringSync('x');
+    final prompt = await preparePrompt(
+      '',
+      [Attachment(src.path, '../../escape.txt')],
+      cwd.path,
+      const LocalFs(),
+    );
+    expect(prompt.files, hasLength(1));
+    final target = prompt.files.single.path;
+    expect(target, startsWith('${cwd.path}/.attachments/'));
+    expect(target, endsWith('_escape.txt'), reason: 'only the basename becomes the target');
+    expect(File(target).existsSync(), isTrue);
+    expect(File('${cwd.path}/escape.txt').existsSync(), isFalse);
+  });
+
   test('preparePrompt leaves out a file past the upload limit, with a notice', () async {
     final cwd = Directory('${root.path}/proj4')..createSync();
     final huge = File('${root.path}/huge.bin');

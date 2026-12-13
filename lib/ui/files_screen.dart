@@ -167,8 +167,14 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
 
   AgentController get agent => widget.agent;
 
-  /// This phone's files, or the server's (server_agent.md, phase 5).
-  AgentFs get fs => agent.fs;
+  /// This phone's files, or the server's (server_agent.md, phase 5). The phone's own browse is fenced to the folder
+  /// this screen started in: a link that leads out of it is not listed, read or followed (SEC-10). Without that fence
+  /// the folder picker still reaches every folder.
+  AgentFs get fs {
+    final mine = agent.fs;
+    if (mine is LocalFs && mine.root == null && _root.isNotEmpty) return LocalFs(root: _root);
+    return mine;
+  }
 
   static String _normalize(String p) => p.length > 1 && p.endsWith('/') ? p.substring(0, p.length - 1) : p;
 
@@ -307,7 +313,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
 
   String? _validName(String? name) {
     if (name == null || name.isEmpty) return null;
-    if (name == '.' || name == '..' || name.contains('\u0000')) {
+    if (name == '.' || name == '..' || name.contains('/') || name.contains('\\') || name.contains('\u0000')) {
       _snack(tr('Invalid name'));
       return null;
     }
@@ -470,17 +476,21 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     task: (h) => fs.toPhoneFile(e.path, onProgress: h.onProgress, cancel: h.cancel),
   );
 
-  /// Copies files picked from the phone into the folder being viewed.
+  /// Copies files picked from the phone into the folder being viewed. Only the file's own name may become a target:
+  /// a picker that hands over `../` (or an absolute path) must not write outside [_dir] (SEC-04).
   Future<void> _import() async {
     final picked = await FilePicker.pickFiles();
     var count = 0;
     for (final f in picked) {
       if (f.path == null) continue;
-      var target = _join(_dir, f.name);
+      final name = safeFileName(f.name);
+      if (name == null) continue; // no usable name left: skip it rather than aim it somewhere else
+      var target = _join(_dir, name);
+      if (parentPath(target) != _dir) continue; // belt and braces: the name is one segment and joins under _dir
       if (await fs.exists(target)) {
-        final dot = f.name.lastIndexOf('.');
-        final stem = dot > 0 ? f.name.substring(0, dot) : f.name;
-        final ext = dot > 0 ? f.name.substring(dot) : '';
+        final dot = name.lastIndexOf('.');
+        final stem = dot > 0 ? name.substring(0, dot) : name;
+        final ext = dot > 0 ? name.substring(dot) : '';
         var n = 2;
         while (await fs.exists(target)) {
           target = _join(_dir, '$stem ($n)$ext');

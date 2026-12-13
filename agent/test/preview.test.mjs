@@ -1,6 +1,7 @@
 // Serving a project's pages on the loopback for the app's preview (preview.ts). Ported from CoderRa's
 // agent/test/preview.test.ts (types stripped); the cases through the real host are in host-process.test.mjs.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
@@ -164,6 +165,18 @@ test("a big file arrives intact", async (t) => {
 	assert.equal(r.status, 200);
 	assert.equal(r.headers["content-type"], "application/octet-stream");
 	assert.ok(r.body.equals(big));
+});
+
+test("a named pipe is refused instead of hanging the request", async (t) => {
+	const { site, preview } = setup(t);
+	try {
+		execFileSync("mkfifo", [join(site, "pipe")]);
+	} catch {
+		t.skip("mkfifo is not available");
+		return;
+	}
+	const { port, token } = await preview.serve(site);
+	assert.equal((await get(port, `/${token}/pipe`)).status, 404);
 });
 
 test("only folders inside the allowed places can be served, and only real ones", async (t) => {

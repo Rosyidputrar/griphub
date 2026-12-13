@@ -201,7 +201,15 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
       notices.add(tr('Too large to send: {name} ({size}).').replaceAll('{name}', a.name).replaceAll('{size}', formatBytes(length)));
       continue;
     }
-    final target = '$dir/${stamp}_${i}_${a.name}';
+    // The attachment's name becomes the last segment of the uploaded path: take its basename and refuse anything that
+    // could add a segment (SEC-04). The prefix already made traversal impossible; this keeps the rule local too.
+    final safe = safeFileName(a.name);
+    if (safe == null) {
+      notices.add(tr('Skipped attachment: {name} has an unusable name.').replaceAll('{name}', a.name));
+      continue;
+    }
+    final target = '$dir/${stamp}_${i}_$safe';
+    if (parentPath(target) != dir) continue; // the prefix and one safe segment can only land inside .attachments
     cancel?.check();
     onFile?.call(present.length > 1 ? '${a.name} · ${present.indexOf(a) + 1} ${tr('of')} ${present.length}' : a.name);
     try {
