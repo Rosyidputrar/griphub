@@ -23,6 +23,7 @@ import java.util.zip.ZipInputStream
  */
 object AgentRuntime {
     private const val TAG = "AgentRuntime"
+    private val KEY_PATTERN = Regex("^[0-9a-fA-F]{64}$")
 
     interface Listener {
         fun onStdout(line: String)
@@ -112,8 +113,11 @@ object AgentRuntime {
     }
 
     @Synchronized
-    fun start(context: Context, extraEnv: Map<String, String> = emptyMap()) {
+    fun start(context: Context, storeKey: String, extraEnv: Map<String, String> = emptyMap()) {
         if (isRunning) return
+        // The master key is never put in the environment (SEC-01): the agent's own shells have the same UID and could
+        // read it from /proc/<pid>/environ. It goes over stdin as the first protocol record instead.
+        require(KEY_PATTERN.matches(storeKey)) { "the store key is not 64 hex characters" }
         val p = paths(context)
         val env = prepareEnvironment(context)
         val pb = ProcessBuilder(
@@ -123,8 +127,10 @@ object AgentRuntime {
         pb.environment().apply {
             putAll(env)
             putAll(extraEnv)
+            // An older app passed it this way; never let it through even if a caller still does.
+            remove("GRIPHUB_STORE_KEY")
         }
-        launch(pb)
+        launch(pb, storeKey)
     }
 
     /**
@@ -148,8 +154,19 @@ object AgentRuntime {
     }
 
     /** Starts the process and wires its output, errors and exit to the listener. */
-    private fun launch(pb: ProcessBuilder) {
+    private fun launch(pb: ProcessBuilder, storeKey: String? = null) {
         val proc = pb.start()
+        // The host reads this before `ready`, before any store: it is the first record on stdin.
+        if (storeKey != null) {
+            try {
+                proc.outputStream.write("{\"type\":\"store_key\",\"key\":\"$storeKey\"}\n".toByteArray())
+                proc.outputStream.flush()
+            } catch (e: Exception) {
+                proc.destroyForcibly()
+                // No key in the message: only that the host did not take it.
+                throw IllegalStateException("the agent host did not take the store key", e)
+            }
+        }
         process = proc
         stdin = proc.outputStream
         io.execute { pumpLines(proc.inputStream) { line -> main.post { listener?.onStdout(line) } } }

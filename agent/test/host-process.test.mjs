@@ -16,6 +16,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 mkdirSync(join(here, "..", "build"), { recursive: true });
 const out = mkdtempSync(join(here, "..", "build", "host-process-"));
 const hostFile = join(out, "host.mjs");
+/** The app's store key; a phone host gets it over stdin, a server daemon from its env file (SEC-01). */
+const STORE_KEY = "ab".repeat(32);
 
 before(async () => {
 	// Built like build.mjs builds it: pi stays an external import resolved from agent/node_modules.
@@ -42,6 +44,10 @@ function spawnHost(args, opts) {
 	const child = spawn(process.execPath, args, opts);
 	hosts.set(child, opts?.env?.HOME);
 	child.once("exit", () => hosts.delete(child));
+	// A phone host expects the app's first record, the store key, before anything else. A daemon reads its own env.
+	if (child.stdin && !opts?.env?.GRIPHUB_STORE_KEY) {
+		child.stdin.write(`${JSON.stringify({ type: "store_key", key: STORE_KEY })}\n`);
+	}
 	return child;
 }
 
@@ -75,7 +81,7 @@ function env(dir, extra = {}) {
 		HOME: dir,
 		GRIPHUB_WORKSPACE: join(dir, "workspace"),
 		GRIPHUB_DIR: join(dir, ".griphub"),
-		GRIPHUB_STORE_KEY: "ab".repeat(32),
+		// No GRIPHUB_STORE_KEY here: the phone host gets it over stdin (SEC-01). A server daemon adds it in daemon().
 		// These tests run inside a GripHub agent too (the product tests itself); its session would otherwise leak in
 		// here. The agent dir must stay under this test's HOME (pi reads PI_CODING_AGENT_DIR first), and an outer
 		// GRIPHUB_MODE=server would turn a phone-mode host into a server one (server mode is chosen with --listen).
@@ -157,6 +163,37 @@ test("phone mode: ready, then commands; no hello_server and no seq; closing stdi
 	child.stdin.end();
 	assert.equal(await exited(child), 0);
 	assert.ok(Date.now() - t0 < 1500, `exited in ${Date.now() - t0} ms`);
+});
+
+test("phone mode: the store key arrives over stdin, so the store is encrypted without it in the environment", async (t) => {
+	const dir = home(t);
+	// env() has no GRIPHUB_STORE_KEY; spawnHost writes the {"type":"store_key"} record first (SEC-01).
+	const child = spawnHost([hostFile], { cwd: join(dir, "workspace"), env: env(dir), stdio: ["pipe", "pipe", "pipe"] });
+	t.after(() => child.kill("SIGKILL"));
+	let stderr = "";
+	child.stderr.on("data", (d) => (stderr += d));
+	const { until } = collect(child.stdout);
+	await until((r) => r.type === "ready", 60_000, `for ready (stderr: ${stderr.slice(-500)})`);
+	child.stdin.write(`${JSON.stringify({ id: 1, type: "custom_provider_save", provider: { apiKey: "sk-test", models: [{ id: "mock-model", name: "Mock" }] } })}\n`);
+	const saved = await until((r) => r.type === "response" && r.id === 1);
+	assert.equal(saved.ok, true, saved.error);
+	// Written through secure.ts with the handshake key: encrypted at rest, no plaintext token.
+	const file = join(dir, ".pi", "agent", "griphub", "custom-providers.json");
+	await waitFor(() => existsSync(file), 10_000);
+	assert.match(readFileSync(file, "utf8"), /^enc1:/);
+	assert.ok(!readFileSync(file, "utf8").includes("sk-test"), "no plaintext secret");
+	assert.ok(!stderr.includes(STORE_KEY), "the key is never logged");
+	// A fresh host on that home reads the store back with its own handshake.
+	child.kill("SIGKILL");
+	await exited(child);
+	const again = spawnHost([hostFile], { cwd: join(dir, "workspace"), env: env(dir), stdio: ["pipe", "pipe", "pipe"] });
+	t.after(() => again.kill("SIGKILL"));
+	const second = collect(again.stdout);
+	await second.until((r) => r.type === "ready", 60_000, "for ready again");
+	again.stdin.write(`${JSON.stringify({ id: 1, type: "custom_providers" })}\n`);
+	const read = await second.until((r) => r.type === "response" && r.id === 1);
+	assert.equal(read.ok, true, read.error);
+	assert.equal(read.data[0]?.hasKey, true, "the encrypted store was read with the handshake key");
 });
 
 test("a new chat rebuilt for a setting stays in its folder, not wherever the host was started", async (t) => {
@@ -250,7 +287,8 @@ function daemon(t, dir, extra = {}, nodeArgs = []) {
 	// systemd gives a daemon /dev/null for stdin; its end must not stop the host.
 	const child = spawnHost([...nodeArgs, hostFile, "--listen", sock], {
 		cwd: join(dir, "workspace"),
-		env: env(dir, extra),
+		// A daemon has no app to hand it a key: its key is in ~/.griphub/env, as on a real server.
+		env: env(dir, { GRIPHUB_STORE_KEY: STORE_KEY, ...extra }),
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	let stderr = "";

@@ -49,7 +49,6 @@ async function host(t, mock = {}) {
 			HOME: dir,
 			GRIPHUB_WORKSPACE: ws,
 			GRIPHUB_DIR: join(dir, ".griphub"),
-			GRIPHUB_STORE_KEY: "ab".repeat(32),
 			PI_CODING_AGENT_DIR: join(dir, ".pi", "agent"),
 			GRIPHUB_MODE: undefined,
 			MOCK_TEXT: "Halo!",
@@ -58,6 +57,8 @@ async function host(t, mock = {}) {
 		},
 		stdio: ["pipe", "pipe", "pipe"],
 	});
+	// The app's handshake: the store key is the first record on stdin, not an environment variable (SEC-01).
+	child.stdin.write(`${JSON.stringify({ type: "store_key", key: "ab".repeat(32) })}\n`);
 	let stderr = "";
 	child.stderr.on("data", (d) => (stderr += d));
 	t.after(async () => {

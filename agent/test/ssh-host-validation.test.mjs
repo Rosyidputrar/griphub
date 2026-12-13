@@ -28,10 +28,9 @@ async function bundle(name) {
 }
 
 test("NET-06: SSH hosts reject line breaks, spaces and out-of-range ports", async () => {
-	// secure.ts reads the store key once, at import: set it before the bundle is imported, or saveSshHost
-	// refuses to write the SSH hosts in plaintext.
-	const previousKey = process.env.GRIPHUB_STORE_KEY;
-	process.env.GRIPHUB_STORE_KEY = "0".repeat(64);
+	// secure.ts no longer reads the key at import (SEC-01): initialize it for every bundle.
+	const secure = await bundle("secure");
+	secure.initStoreKey("0".repeat(64));
 	const { Integrations } = await bundle("integrations");
 	// saveSshHost writes ~/.ssh/config: keep it out of the real home.
 	const home = mkdtempSync(join(out, "home-"));
@@ -74,7 +73,5 @@ test("NET-06: SSH hosts reject line breaks, spaces and out-of-range ports", asyn
 		);
 	} finally {
 		process.env.HOME = previous;
-		if (previousKey === undefined) delete process.env.GRIPHUB_STORE_KEY;
-		else process.env.GRIPHUB_STORE_KEY = previousKey;
 	}
 });
