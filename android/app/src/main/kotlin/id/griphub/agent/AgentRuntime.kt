@@ -35,6 +35,12 @@ object AgentRuntime {
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool()
+
+    /**
+     * One writer, in the order [send] was called: a cached pool per line let a later line's task take the stdin lock
+     * first, which reordered JSONL records (BUG-04). A single thread is a FIFO queue and still never blocks the UI.
+     */
+    private val writer = Executors.newSingleThreadExecutor()
     private var process: Process? = null
     private var stdin: OutputStream? = null
 
@@ -185,7 +191,7 @@ object AgentRuntime {
 
     fun send(line: String) {
         val out = stdin ?: throw IllegalStateException("agent is not running")
-        io.execute {
+        writer.execute {
             try {
                 synchronized(out) {
                     out.write((line + "\n").toByteArray())

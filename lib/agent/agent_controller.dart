@@ -53,6 +53,9 @@ class AgentController extends ChangeNotifier {
 
   /// Failed starts in a row (0 once one works): how long the server boot screen waits before trying again.
   int bootFailures = 0;
+
+  /// The boot under way, so a second one joins it (see [boot]).
+  Future<void>? _booting;
   Map<String, dynamic> info = const {};
 
   // Session state
@@ -426,7 +429,20 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Lifecycle
 
-  Future<void> boot() async {
+  /// One boot at a time: a second "Try again" during the first joins it instead of racing its start (and its `ready`)
+  /// and leaving one of the two waiting out the timeout.
+  Future<void> boot() {
+    final running = _booting;
+    if (running != null) return running;
+    final done = _boot();
+    _booting = done;
+    done.whenComplete(() {
+      if (identical(_booting, done)) _booting = null;
+    }).ignore();
+    return done;
+  }
+
+  Future<void> _boot() async {
     status = BootStatus.starting;
     bootError = null;
     notifyListeners();

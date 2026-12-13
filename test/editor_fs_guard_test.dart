@@ -47,6 +47,27 @@ class _RecordingFs extends LocalFs {
   }
 }
 
+/// Writes the agent's version, then refuses the write once: what a write racing an agent write looks like (the bytes
+/// check passed just before, so only the file system's own [expectModified] check can catch it).
+class _ConflictOnWriteFs extends LocalFs {
+  _ConflictOnWriteFs(this.pathOfFile);
+
+  final String pathOfFile;
+  bool conflict = true;
+  DateTime? expected;
+
+  @override
+  Future<FsStat> write(String path, Uint8List data, {DateTime? expectModified}) async {
+    expected = expectModified;
+    if (conflict) {
+      conflict = false;
+      await File(pathOfFile).writeAsString('the agent was here');
+      throw FsConflictException(path);
+    }
+    return super.write(path, data);
+  }
+}
+
 Future<void> settle(WidgetTester tester) async {
   for (var i = 0; i < 12; i++) {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
@@ -105,5 +126,27 @@ void main() {
     expect(fs.heads, 0);
     expect(find.textContaining('too large'), findsOneWidget);
     expect(find.textContaining('Something went wrong'), findsNothing);
+  });
+
+  testWidgets('a write that races the agent is refused atomically and asks before overwriting', (tester) async {
+    final file = File('${dir.path}/race.txt')..writeAsStringSync('original');
+    final fs = _ConflictOnWriteFs(file.path);
+    await show(tester, file.path, fs);
+
+    final controller = tester.widget<CodeEditor>(find.byType(CodeEditor)).controller!;
+    controller.text = 'my edit';
+    await settle(tester);
+    await tester.tap(find.byTooltip('Save'));
+    await settle(tester);
+
+    expect(fs.expected, isNotNull, reason: 'the save carries the modification time it last saw');
+    expect(find.text('File changed on disk'), findsOneWidget);
+    expect(file.readAsStringSync(), 'the agent was here', reason: 'the agent\'s write survived the save');
+    expect(controller.text, 'my edit', reason: 'the edits are still on screen');
+
+    await tester.tap(find.text('Overwrite'));
+    await settle(tester);
+    expect(file.readAsStringSync(), 'my edit');
+    expect(find.text('File changed on disk'), findsNothing);
   });
 }
