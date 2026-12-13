@@ -1,0 +1,2 @@
+- Halaman lisensi open-source di Pengaturan → Tentang, lengkap dengan kredit semua yang dibundel di APK
+- Kebijakan privasi kini menjelaskan pemeriksaan update GitHub (hanya versi aplikasi, bukan isi chat)

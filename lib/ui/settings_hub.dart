@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
@@ -43,6 +44,42 @@ import 'companion_screen.dart';
 import 'panel_settings_screen.dart';
 import 'verify_settings_screen.dart';
 import 'vision_translator_screen.dart';
+
+/// The third-party components that ship inside the APK (node runtime, pi, assets). Package licenses from pub are
+/// added by Flutter itself; these are the ones no Dart package declares, so the licence page would otherwise miss
+/// them. Kept here with the licence row: this is the only UI this fix wave touches.
+const _bundledRuntimeLicenses = '''
+GripHub bundles the following components at build time. Each remains under its own license; the full texts are
+in the linked projects and in the package locks in the source repository.
+
+• pi — MIT — https://github.com/earendil-works/pi
+• Termux packages (Node.js, git, OpenSSH, proot and others) — GPL-2.0 and other licenses — https://github.com/termux/termux-packages
+• Flutter and Dart — BSD-3-Clause — https://flutter.dev
+• Geist and Geist Mono fonts — SIL Open Font License 1.1 — https://vercel.com/font
+• Lucide icons — ISC — https://lucide.dev
+• Simple Icons — CC0 1.0 — https://simpleicons.org
+• Storyset illustrations — free to use with attribution — https://storyset.com
+• Other Dart and Node packages — their own licenses, listed here and in agent/package-lock.json.
+''';
+
+bool _runtimeLicensesRegistered = false;
+
+/// The license page from About: Flutter's list of every pub package, plus the bundled runtime credit above.
+void _openLicenses(BuildContext context) {
+  if (!_runtimeLicensesRegistered) {
+    _runtimeLicensesRegistered = true;
+    LicenseRegistry.addLicense(() async* {
+      yield const LicenseEntryWithLineBreaks(['GripHub bundled runtime'], _bundledRuntimeLicenses);
+    });
+  }
+  final version = Updater.instance.currentVersion;
+  showLicensePage(
+    context: context,
+    applicationName: 'GripHub AI Agent',
+    applicationVersion: version.isEmpty ? null : 'v$version',
+    applicationLegalese: '© 2026 seseegy · GripHub is MIT licensed.',
+  );
+}
 
 /// The settings home: everything the agent can use, grouped.
 class SettingsHub extends StatefulWidget {
@@ -622,6 +659,13 @@ builder: (context, scroll) => Column(
                     title: tr('Changelog'),
                     subtitle: tr('What changed in each version'),
                     onTap: () => openChangelog(context, Updater.instance.currentVersion),
+                  ),
+                  SettingsRow(
+                    icon: LucideIcons.scale,
+                    color: p.muted,
+                    title: tr('Open-source licenses'),
+                    subtitle: tr('Third-party'),
+                    onTap: () => _openLicenses(context),
                   ),
                   _InfoRow('Workspace', agent.info['workspace']?.toString() ?? '—'),
                   _InfoRow('Agent directory', agent.info['agentDir']?.toString() ?? '—'),
