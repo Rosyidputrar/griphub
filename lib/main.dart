@@ -74,10 +74,11 @@ class GripHubApp extends StatelessWidget {
             child: AppLockGate(child: PanelGate(agent: agent, appNavigator: rootNavigator, child: StopToSwitchOverlay(agent: agent, child: child!))),
           ),
         ),
-        home: ListenableBuilder(
-          listenable: agent,
-          // The app's roots (welcome, starting, home) swap like top-level destinations: a fade, 250 ms in, 200 out.
-          builder: (context, _) => AnimatedSwitcher(
+        home: ValueListenableBuilder<BootStatus>(
+          valueListenable: agent.bootStatus,
+          // Streaming notifies the controller ~30 times a second; the root only cares when boot status changes, so it
+          // does not rebuild the home tree on those (PERF-04).
+          builder: (context, _, _) => AnimatedSwitcher(
             duration: Motion.of(context, const Duration(milliseconds: SmoothPageTransitions.enterMs)),
             reverseDuration: Motion.of(context, const Duration(milliseconds: SmoothPageTransitions.exitMs)),
             switchInCurve: SmoothPageTransitions.curve,

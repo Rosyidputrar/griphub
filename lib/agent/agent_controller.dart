@@ -48,7 +48,16 @@ class AgentController extends ChangeNotifier {
   /// The files the agent works on: this phone's, or the server's over the link ([RemoteMode] sets it).
   AgentFs fs = const LocalFs();
 
-  BootStatus status = BootStatus.starting;
+  /// The root listens only to boot status changes: streaming notifications must not rebuild the whole app (PERF-04).
+  final bootStatus = ValueNotifier<BootStatus>(BootStatus.starting);
+  BootStatus _status = BootStatus.starting;
+  BootStatus get status => _status;
+  set status(BootStatus value) {
+    _status = value;
+    // A late boot can finish after the app is gone: never touch a disposed notifier.
+    if (!_disposed && bootStatus.value != value) bootStatus.value = value;
+  }
+  bool _disposed = false;
   String? bootError;
 
   /// Failed starts in a row (0 once one works): how long the server boot screen waits before trying again.
@@ -139,6 +148,10 @@ class AgentController extends ChangeNotifier {
 
   final entries = <ChatEntry>[];
   final tools = <String, ToolRun>{};
+
+  /// Bumped whenever the transcript's structure or a turn's final reply changes, so expensive derived views (the
+  /// turn footers) can cache per version instead of rescanning on every streaming frame (PERF-05).
+  int transcriptVersion = 0;
 
   /// Live subagents, mirrored from the host's subagent_* records. They are
   /// never transcript entries: the card list is rendered from here.
@@ -450,7 +463,13 @@ class AgentController extends ChangeNotifier {
       await client.start();
       info = await client.call<Map<String, dynamic>>('hello');
       _applyState(info);
-      await Future.wait([loadHistory(), refreshProviders()]);
+      // Home can appear now: the transcript and the model list load while it is on screen (PERF-06). A long chat no
+      // longer holds the first frame, and its pictures stay encoded until a card shows them (PERF-02).
+      status = BootStatus.ready;
+      bootFailures = 0;
+      notifyListeners();
+      await refreshProviders();
+      await loadHistory();
       unawaited(integrations.refresh().then((_) => integrations.refreshProjects()).catchError((_) {}));
       // Notification toggles and limits must be known before the first subagent record.
       unawaited(integrations.refreshSettings().then((_) {}).catchError((_) {}));
@@ -468,8 +487,6 @@ class AgentController extends ChangeNotifier {
       }
       // The server's newest automatic backup comes to this phone while the app is open (when they are on).
       if (client.isRemote) remote.startBackupPulls();
-      status = BootStatus.ready;
-      bootFailures = 0;
       // Messages typed while the server was out of reach, in an earlier run too, go now if the link is up.
       offlinePrompts = OfflinePromptStore.instance.load();
       unawaited(flushOffline());
@@ -852,8 +869,11 @@ class AgentController extends ChangeNotifier {
   Future<void> loadHistory() async {
     final messages = await client.call<List>('messages');
     _resetTranscript();
+    var added = 0;
     for (final m in messages.cast<Map>()) {
       _addMessage(m.cast<String, dynamic>(), fromHistory: true);
+      // Home is already on screen: let a long chat land in pieces instead of one blocking loop (PERF-06).
+      if (++added % 120 == 0) await Future<void>.delayed(Duration.zero);
     }
     // Follow-ups still waiting (after a reconnect, or the app came back).
     try {
@@ -1251,6 +1271,7 @@ class AgentController extends ChangeNotifier {
       case 'agent_done' when record['turnMs'] is num && record['retrying'] != true:
         final last = entries.lastWhere((e) => e is AssistantEntry, orElse: () => NoticeEntry(''));
         if (last is AssistantEntry) last.turnMs = (record['turnMs'] as num).toInt();
+        transcriptVersion++;
         turnStartedAt = null;
         _scheduleNotify();
       // GripHub's model list changed on its daily refresh: reload the picker.
@@ -1329,6 +1350,7 @@ class AgentController extends ChangeNotifier {
         if (message['role'] == 'assistant') {
           (_streaming ?? _lastAssistant())?.applyMessage(message);
           _streaming = null;
+          transcriptVersion++;
         }
       case 'tool_execution_start':
         tools[e['toolCallId'] as String] = ToolRun(e['toolCallId'] as String);
@@ -1353,6 +1375,7 @@ class AgentController extends ChangeNotifier {
             limit: e['reason'] == 'limit' ? (e['limit'] as num?)?.toInt() : null,
           ),
         );
+        transcriptVersion++;
       case 'compaction_end':
         final c = entries.whereType<CompactionEntry>().where((c) => c.running).lastOrNull;
         if (c != null) {
@@ -1365,6 +1388,7 @@ class AgentController extends ChangeNotifier {
             ..tokensBefore = (result?['tokensBefore'] as num?)?.toInt()
             ..tokensAfter = (result?['estimatedTokensAfter'] as num?)?.toInt()
             ..credits = _credits(result?['griphubCost']);
+          transcriptVersion++;
         }
       case 'session_info_changed':
         sessionName = e['name'] as String?;
@@ -1403,6 +1427,7 @@ class AgentController extends ChangeNotifier {
   void addHistoryMessage(Map<String, dynamic> m) => _addMessage(m, fromHistory: true);
 
   void _addMessage(Map<String, dynamic> m, {bool fromHistory = false}) {
+    transcriptVersion++;
     switch (m['role']) {
       case 'user' when fromHistory:
         // The ordinal among user messages is assigned here, at append time,
@@ -1529,10 +1554,12 @@ class AgentController extends ChangeNotifier {
 
   void _addNotice(String text, {bool error = false}) {
     entries.add(NoticeEntry(text, error: error));
+    transcriptVersion++;
     notifyListeners();
   }
 
   void _resetTranscript() {
+    transcriptVersion++;
     entries.clear();
     tools.clear();
     _streaming = null;
@@ -1603,6 +1630,8 @@ class AgentController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    bootStatus.dispose();
     _notifyTimer?.cancel();
     authRecords.close();
     switchProblems.close();
