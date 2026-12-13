@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -1772,39 +1773,123 @@ class ToolImages extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final (i, image) in images.indexed)
-          Semantics(
-            button: true,
-            image: true,
+          _ToolThumb(
+            image: image,
+            title: title,
             label: '${tr('Open picture')} ${images.length > 1 ? '${i + 1} ' : ''}$title',
-            child: GestureDetector(
-              onTap: () => openImageBytesViewer(context, image.bytes, title: title),
-              child: Container(
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  color: p.raised,
-                  borderRadius: BorderRadius.circular(Radii.md),
-                  border: Border.all(color: p.border),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Image.memory(
-                  image.bytes,
+          ),
+      ],
+    );
+  }
+}
+
+/// One thumbnail. Its picture is decoded only when this tile is built: history keeps the base64 and decodes nothing
+/// up front, and a big picture is decoded off the UI isolate (PERF-02).
+class _ToolThumb extends StatefulWidget {
+  const _ToolThumb({required this.image, required this.title, required this.label});
+  final ToolImage image;
+  final String title;
+  final String label;
+
+  @override
+  State<_ToolThumb> createState() => _ToolThumbState();
+}
+
+class _ToolThumbState extends State<_ToolThumb> {
+  Uint8List? _bytes;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(_ToolThumb old) {
+    super.didUpdateWidget(old);
+    if (old.image != widget.image) {
+      _bytes = null;
+      _failed = false;
+      _load();
+    }
+  }
+
+  void _load() {
+    final cached = widget.image.decoded;
+    if (cached != null) {
+      _bytes = cached;
+      return;
+    }
+    if (widget.image.small) {
+      try {
+        _bytes = widget.image.bytes;
+      } catch (_) {
+        _failed = true;
+      }
+      return;
+    }
+    widget.image.decode().then(
+      (bytes) {
+        if (mounted) setState(() => _bytes = bytes);
+      },
+      onError: (_, _) {
+        if (mounted) setState(() => _failed = true);
+      },
+    );
+  }
+
+  Future<void> _open() async {
+    var bytes = _bytes;
+    if (bytes == null) {
+      try {
+        bytes = await widget.image.decode();
+      } catch (_) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _bytes = bytes);
+    }
+    if (mounted) openImageBytesViewer(context, bytes, title: widget.title);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    const size = ToolImages.size;
+    final bytes = _bytes;
+    return Semantics(
+      button: true,
+      image: true,
+      label: widget.label,
+      child: GestureDetector(
+        onTap: _open,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: p.raised,
+            borderRadius: BorderRadius.circular(Radii.md),
+            border: Border.all(color: p.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: bytes == null
+              ? Icon(_failed ? LucideIcons.imageOff : LucideIcons.image, size: 22, color: p.muted)
+              : Image.memory(
+                  bytes,
                   fit: BoxFit.cover,
                   // Decoded at thumbnail size, not the picture's own.
                   cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
                   gaplessPlayback: true,
                   errorBuilder: (_, _, _) => Icon(LucideIcons.imageOff, size: 22, color: p.muted),
                 ),
-              ),
-            ),
-          ),
-      ],
+        ),
+      ),
     );
   }
 }

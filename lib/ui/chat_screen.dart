@@ -83,6 +83,10 @@ class _ChatScreenState extends State<ChatScreen> {
   /// auto-follow must not fight them.
   bool dragging = false;
   int lastCount = 0;
+
+  /// Footers of finished turns, kept per transcript version: a streaming frame must not rescan and copy every turn's
+  /// final answer (PERF-05).
+  final _footerCache = TurnFooterCache();
   final attachments = <Attachment>[];
   List<SlashCommand>? slash;
 
@@ -988,7 +992,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _transcript() {
     final entries = agent.entries;
     final placed = placeSubagents(agent);
-    final footers = turnFooters(entries, busy: agent.busy);
+    final footers = _footerCache.of(entries, busy: agent.busy, version: agent.transcriptVersion);
     // Turns whose model the smart router picked, by the user turn they answer, with the model it picked.
     final routed = {
       for (final d in agent.routingLog)

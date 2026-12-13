@@ -388,10 +388,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final tabs = [
-      _HomeTab(agent: agent, onSeeAll: () => setState(() => tab = 1), onNewChat: _newChat),
+      _HomeTab(agent: agent, active: tab == 0, onSeeAll: () => setState(() => tab = 1), onNewChat: _newChat),
       _ChatsTab(agent: agent, selecting: _chatsSelecting),
       SkillsScreen(agent: agent, embedded: true),
-      _ProjectsTab(agent: agent),
+      _ProjectsTab(agent: agent, active: tab == 3),
     ];
     // Back from Chats, Skills or Projects goes to Home, as in other apps; only Back from Home leaves the app.
     return PopScope(
@@ -824,8 +824,9 @@ const _quick = [
 ];
 
 class _HomeTab extends StatefulWidget {
-  const _HomeTab({required this.agent, required this.onSeeAll, required this.onNewChat});
+  const _HomeTab({required this.agent, required this.active, required this.onSeeAll, required this.onNewChat});
   final AgentController agent;
+  final bool active;
   final VoidCallback onSeeAll;
   final VoidCallback onNewChat;
 
@@ -904,16 +905,22 @@ class _HomeTabState extends State<_HomeTab> with BusyActions {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final text = Theme.of(context).textTheme;
+    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04).
+    if (!widget.active) return _body(context);
     return ListenableBuilder(
       listenable: Listenable.merge([agent, agent.integrations, agent.features]),
-      builder: (context, _) {
-        final gh = agent.integrations.github;
-        final running = agent.features.runs.where((r) => r.active).length;
-        final name = (gh?.name ?? gh?.login ?? tr('friend')).split(' ').first;
-        final quick = _quick.where((q) => category == 'All' || q.category == category).toList();
-        return SafeArea(
+      builder: (context, _) => _body(context),
+    );
+  }
+
+  Widget _body(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final gh = agent.integrations.github;
+    final running = agent.features.runs.where((r) => r.active).length;
+    final name = (gh?.name ?? gh?.login ?? tr('friend')).split(' ').first;
+    final quick = _quick.where((q) => category == 'All' || q.category == category).toList();
+    return SafeArea(
           bottom: false,
           child: RefreshIndicator(
             onRefresh: () async => _refresh(),
@@ -1057,8 +1064,6 @@ class _HomeTabState extends State<_HomeTab> with BusyActions {
             ),
           ),
         );
-      },
-    );
   }
 }
 
@@ -1653,8 +1658,9 @@ class _ChatsTabState extends State<_ChatsTab> {
 // Projects
 
 class _ProjectsTab extends StatefulWidget {
-  const _ProjectsTab({required this.agent});
+  const _ProjectsTab({required this.agent, required this.active});
   final AgentController agent;
+  final bool active;
 
   @override
   State<_ProjectsTab> createState() => _ProjectsTabState();
@@ -1739,13 +1745,19 @@ class _ProjectsTabState extends State<_ProjectsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final text = Theme.of(context).textTheme;
+    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04).
+    if (!widget.active) return _body(context);
     return ListenableBuilder(
       listenable: Listenable.merge([it, agent]),
-      builder: (context, _) {
-        final projects = it.projects.where((x) => query.isEmpty || x.name.toLowerCase().contains(query)).toList();
-        return SafeArea(
+      builder: (context, _) => _body(context),
+    );
+  }
+
+  Widget _body(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final projects = it.projects.where((x) => query.isEmpty || x.name.toLowerCase().contains(query)).toList();
+    return SafeArea(
           bottom: false,
           child: RefreshIndicator(
             onRefresh: it.refreshProjects,
@@ -1912,8 +1924,6 @@ class _ProjectsTabState extends State<_ProjectsTab> {
             ),
           ),
         );
-      },
-    );
   }
 }
 
