@@ -64,6 +64,39 @@ test("serves a folder on the loopback under a secret prefix, with the right type
 	assert.equal((await get(port, `/${token}/page.html`)).body.toString(), "<p>changed</p>");
 });
 
+/** A response's CSP as directive -> value, for checking what a preview page may reach. */
+function csp(headers) {
+	const raw = headers["content-security-policy"];
+	assert.ok(raw, "every preview answer carries a CSP");
+	return Object.fromEntries(
+		raw
+			.split(";")
+			.map((part) => part.trim())
+			.filter(Boolean)
+			.map((part) => {
+				const [name, ...value] = part.split(/\s+/);
+				return [name, value.join(" ")];
+			}),
+	);
+}
+
+test("a preview page cannot send the token out: the CSP blocks external connect, forms, base, scripts and images", async (t) => {
+	const { site, preview } = setup(t);
+	const { port, token } = await preview.serve(site);
+	const page = csp((await get(port, `/${token}/`)).headers);
+	assert.equal(page["default-src"], "'self'");
+	assert.equal(page["connect-src"], "'self'", "fetch, XHR, WebSocket and sendBeacon stay on the preview's origin");
+	assert.equal(page["form-action"], "'none'");
+	assert.equal(page["base-uri"], "'none'");
+	assert.equal(page["object-src"], "'none'");
+	for (const d of ["script-src", "img-src", "style-src", "font-src", "media-src"]) {
+		assert.match(page[d], /'self'/, `${d} allows the preview's own files`);
+		assert.ok(!/\bhttps?:|\*/.test(page[d]), `${d} names no outside origin: ${page[d]}`);
+	}
+	// The error answers are not a page that can reach out either.
+	assert.equal(csp((await get(port, `/${token}/nope`)).headers)["connect-src"], "'self'");
+});
+
 test("a folder asked for without the slash is redirected, so its relative links resolve", async (t) => {
 	const { site, preview } = setup(t);
 	const { port, token } = await preview.serve(site);

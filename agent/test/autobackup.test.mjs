@@ -4,13 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bundle, tempDir } from "./helpers.mjs";
 
 // The store key secure.ts reads at import (the server's, from ~/.griphub/env).
 process.env.GRIPHUB_STORE_KEY = "11".repeat(32);
-const { AutoBackup, backupFiles, decryptBackup, restoreBackup, readManifest } = await bundle("autobackup");
+const { AutoBackup, backupFiles, decryptBackup, restoreBackup, restoreTarget, readManifest, writeRestoredFile } = await bundle("autobackup");
 // secure.ts takes the key out of the environment at import; this second copy of it needs it again.
 process.env.GRIPHUB_STORE_KEY = "11".repeat(32);
 const { writeSecureJson, readSecureJson } = await bundle("secure");
@@ -229,6 +229,47 @@ test("a store that cannot be read is left out of a backup (it used to be saved a
 	writeFileSync(zip, writeZip([{ name: "secure/griphub/custom-providers.json", data: Buffer.from("null") }, { name: "manifest.json", data: Buffer.from("{}") }]));
 	restoreBackup(zip, to);
 	assert.equal(readSecureJson(mine, [])[0].apiKey, "sk-phone", "the phone's store is untouched");
+});
+
+test("a restore follows no symbolic link and refuses git's control files, while normal files still land", async (t) => {
+	const phone = tempDir(t, "phone-");
+	const ws = join(phone, "workspace");
+	const outside = join(phone, "outside");
+	mkdirSync(ws, { recursive: true });
+	mkdirSync(outside);
+	// A link in the destination, as an earlier project (or a hostile archive) could have left one.
+	symlinkSync(outside, join(ws, "link"));
+	symlinkSync(join(outside, "target.txt"), join(ws, "file.txt"));
+	assert.equal(restoreTarget(ws, "link/pwn.txt"), null);
+	assert.equal(restoreTarget(ws, "file.txt"), null);
+	assert.equal(restoreTarget(ws, ".git/config"), null);
+	assert.equal(restoreTarget(ws, ".git/hooks/pre-commit"), null);
+	assert.ok(restoreTarget(ws, "site/index.html"), "an ordinary file is still allowed");
+	assert.throws(() => writeRestoredFile(join(ws, "file.txt"), Buffer.from("x")), /ELOOP|ENOENT/, "the final open does not follow either");
+
+	const { writeZip } = await bundle("workbench");
+	write(ws, "site/.git/config", "[core]\n\trepositoryformatversion = 0");
+	const zip = join(phone, "restore.zip");
+	writeFileSync(
+		zip,
+		writeZip([
+			{ name: "workspace/site/index.html", data: Buffer.from("<h1>ok</h1>") },
+			{ name: "workspace/site/.git/HEAD", data: Buffer.from("ref: refs/heads/main\n") },
+			{ name: "workspace/link/pwn.txt", data: Buffer.from("through a link") },
+			{ name: "workspace/file.txt", data: Buffer.from("through a link") },
+			{ name: "workspace/site/.git/config", data: Buffer.from("[core]\n\thooksPath = /tmp/evil") },
+			{ name: "workspace/site/.git/hooks/pre-commit", data: Buffer.from("#!/bin/sh\nid") },
+		]),
+	);
+	const to = { agentDir: join(phone, "agent"), workspace: ws, home: join(phone, "home") };
+	const r = restoreBackup(zip, to);
+	assert.ok(r.restored >= 2, JSON.stringify(r));
+	assert.equal(readFileSync(join(ws, "site/index.html"), "utf8"), "<h1>ok</h1>", "the normal file is restored");
+	assert.equal(readFileSync(join(ws, "site/.git/HEAD"), "utf8"), "ref: refs/heads/main\n", "git's data still restores");
+	assert.equal(existsSync(join(outside, "pwn.txt")), false, "nothing landed outside the workspace");
+	assert.equal(existsSync(join(outside, "target.txt")), false, "nor through the link at the final name");
+	assert.equal(readFileSync(join(ws, "site/.git/config"), "utf8"), "[core]\n\trepositoryformatversion = 0", "git's config is not replaced");
+	assert.equal(existsSync(join(ws, "site/.git/hooks/pre-commit")), false, "no hook is planted");
 });
 
 test("the workspace's dot folders and build output stay out of a backup; project files, dot files and .git stay in", async (t) => {
