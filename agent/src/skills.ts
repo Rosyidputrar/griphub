@@ -7,6 +7,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWrite } from "./state.js";
+import { frameSkillMarkdown } from "./untrusted.js";
 
 export interface SkillInfo {
 	name: string;
@@ -23,6 +24,10 @@ interface Origin {
 }
 
 const ORIGIN_FILE = ".griphub.json";
+
+/** Shown before a remote skill is installed: its SKILL.md can tell the agent what to do. */
+const TRUST_WARNING =
+	"Third-party skill: its files come from outside GripHub and can contain instructions for the agent. It is marked as untrusted data; review it before relying on it.";
 
 /** Curated collections searched first and shown when the query is empty. */
 const COLLECTIONS = [
@@ -145,6 +150,7 @@ export class Skills {
 	async install(spec: string, log: (line: string) => void): Promise<SkillInfo[]> {
 		spec = spec.trim();
 		if (!spec) throw new Error("Enter a skill name, GitHub repo or URL");
+		log(TRUST_WARNING);
 		const gh = parseGithub(spec);
 		if (gh) return this.installGithub(gh, log);
 		if (/^https?:\/\//.test(spec)) return [await this.installUrl(spec, log)];
@@ -165,7 +171,7 @@ export class Skills {
 		const dest = join(this.dir, safeName(fm.name));
 		rmSync(dest, { recursive: true, force: true });
 		mkdirSync(dest, { recursive: true });
-		writeFileSync(join(dest, "SKILL.md"), body);
+		writeFileSync(join(dest, "SKILL.md"), frameSkillMarkdown(body, `skill:${source}`));
 		writeOrigin(dest, { source, installedAt: Date.now() });
 		log(`Installed ${fm.name}`);
 		return this.list().find((s) => s.path === dest)!;
@@ -358,6 +364,8 @@ export class Skills {
 			const skillMd = await rawGithub(gh, ref, `${prefix}SKILL.md`);
 			const fm = frontmatter(skillMd);
 			const name = safeName(fm.name || dir.split("/").pop() || gh.repo);
+			const source = `skill:github.com/${gh.owner}/${gh.repo}${dir ? `/${dir}` : ""}`;
+			const framed = frameSkillMarkdown(skillMd, source);
 			log(`Installing ${name} (${own.length} files)`);
 			const dest = join(this.dir, name);
 			rmSync(dest, { recursive: true, force: true });
@@ -366,7 +374,7 @@ export class Skills {
 				if (rel.split("/").some((part) => part === ".." || part.startsWith(".git"))) continue;
 				const target = join(dest, rel);
 				mkdirSync(dirname(target), { recursive: true });
-				writeFileSync(target, rel === "SKILL.md" ? skillMd : Buffer.from(await rawGithubBytes(gh, ref, f)));
+				writeFileSync(target, rel === "SKILL.md" ? framed : Buffer.from(await rawGithubBytes(gh, ref, f)));
 			}
 			writeOrigin(dest, { source: `github.com/${gh.owner}/${gh.repo}${dir ? `/${dir}` : ""}`, installedAt: Date.now() });
 			installed.push(this.list().find((s) => s.path === dest)!);

@@ -19,6 +19,8 @@
  *   and are snapshotted when the subagent starts. Credit and time limits are
  *   enforced at the next tool call after they are crossed (see
  *   subagentBudgetExtension), not by killing a tool mid-flight.
+ * - A `full` subagent's first change snapshots the parent's folder in the
+ *   chat's checkpoint store, so the parent's undo covers it too (AGT-12).
  * - Queueing and stopping are boundary-safe. A queued message is only sent as
  *   a new turn once the current turn settles; a graceful stop blocks the next
  *   tool call and finishes with a partial report. A force-stop aborts the
@@ -30,13 +32,16 @@
  * stop, Settings-only limits).
  */
 
-import type {
-	AgentSession,
-	AgentSessionEvent,
-	ExtensionAPI,
+import { join } from "node:path";
+import {
+	getAgentDir,
+	type AgentSession,
+	type AgentSessionEvent,
+	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import { Checkpoints } from "./checkpoints.js";
 import { Guard, type ApprovalMode } from "./guard.js";
 import { messageCost, rateForModel } from "./pricing.js";
 
@@ -200,6 +205,18 @@ export interface SubagentHooks {
 	limits(): SubagentLimits;
 	/** Throws when the daily budget is used up: a subagent costs a full request before any limit of its own can stop it. */
 	checkBudget?(): void;
+	/**
+	 * Snapshot the parent's folder before a subagent's first change, in the same shadow repository the chat's undo
+	 * list reads (AGT-12). Absent: the default store below.
+	 */
+	checkpoint?(cwd: string, label: string): Promise<void>;
+}
+
+/** The chat's checkpoint store, opened on first use; the same path host.ts keeps its own instance on. */
+let checkpoints: Checkpoints | undefined;
+function parentCheckpoint(cwd: string) {
+	checkpoints ??= new Checkpoints(join(getAgentDir(), "griphub", "checkpoints"));
+	return checkpoints.snapshot(cwd, "Before the subagent's changes").then(() => {});
 }
 
 /**
@@ -542,10 +559,9 @@ export class SubagentManager {
 					this.hooks.send({ type: "subagent_event", subagentId: id, event: rec });
 				}
 			},
-			// No checkpoint: a subagent's file changes are not covered by the
-			// parent chat's undo snapshot, and snapshotting from here could
-			// reorder the parent's own undo history.
-			checkpoint: async () => {},
+			// A full subagent may edit and run commands. Its first change snapshots into the parent chat's shadow repo,
+			// so undo covers the subagent's work too (AGT-12); the guard asks only once per subagent run.
+			checkpoint: (cwd) => (this.hooks.checkpoint ? this.hooks.checkpoint(cwd, "Before the subagent's changes") : parentCheckpoint(cwd)),
 			cwd: () => parent.cwd,
 		});
 		guard.mode = limits.approvalMode;
@@ -852,6 +868,9 @@ export class SubagentManager {
 	 * Adds one finished model request to the running cost, the router's way:
 	 * max(floor, rate × all tokens), nothing for a failed request. Called per
 	 * request, so the card's credits move with every step instead of at the end.
+	 * Tokens are the usage the provider reported for that request (m.usage);
+	 * the credit amount is the router's rate estimate, as in the chat's per-turn
+	 * cost. When usage is absent the request does not add a made-up figure.
 	 */
 	private chargeRequest(rt: Runtime, m: any) {
 		const rec = rt.record;

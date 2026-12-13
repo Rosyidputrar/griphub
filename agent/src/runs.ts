@@ -5,6 +5,7 @@
  */
 
 import { atomicWrite, isObject, keepBackup, loadStore, readJsonFile } from "./state.js";
+import { untrusted } from "./untrusted.js";
 
 /** Nobody watches a background run, so one that never settles is stopped after this long. */
 export const RUN_TIME_LIMIT_MS = 60 * 60_000;
@@ -335,7 +336,10 @@ export class Runner {
 				continue;
 			}
 			this.enqueue(
-				`${s.prompt}\n\nGitHub issue ${t.repo}#${issue.number}: ${issue.title}\n\n${issue.body ?? ""}\n\n${issue.html_url}`,
+				`${s.prompt}\n\n${untrusted(
+					"github_issue",
+					`GitHub issue ${t.repo}#${issue.number}: ${issue.title}\n\n${issue.body ?? ""}\n\n${issue.html_url}`,
+				)}`,
 				s.cwd,
 				`${s.name}: #${issue.number} ${issue.title}`,
 				"trigger",
