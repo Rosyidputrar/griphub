@@ -545,14 +545,18 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     if (action != null && mounted) await _entryAction(e, action);
   }
 
+  /// `Duplicate` has no entry in i18n's table yet (and this screen isn't the place to add one), so it keeps its own
+  /// Indonesian word instead of falling back to English.
+  String get _duplicateLabel => Appearance.instance.language == 'id' ? 'Duplikat' : 'Duplicate';
+
   List<(String, String, IconData)> _menuItems(_Entry e) => [
-    if (!e.isDir && _htmlExts.contains(_extOf(e.name))) ('edit', 'Edit', LucideIcons.pencil),
-    ('rename', 'Rename', LucideIcons.textCursorInput),
-    ('duplicate', 'Duplicate', LucideIcons.copyPlus),
-    ('copy', 'Copy path', LucideIcons.copy),
-    if (!e.isDir) ('share', 'Share', LucideIcons.share2),
-    if (!e.isDir) ('download', 'Save to Downloads', LucideIcons.download),
-    ('delete', 'Delete', LucideIcons.trash2),
+    if (!e.isDir && _htmlExts.contains(_extOf(e.name))) ('edit', tr('Edit'), LucideIcons.pencil),
+    ('rename', tr('Rename'), LucideIcons.textCursorInput),
+    ('duplicate', _duplicateLabel, LucideIcons.copyPlus),
+    ('copy', tr('Copy path'), LucideIcons.copy),
+    if (!e.isDir) ('share', tr('Share'), LucideIcons.share2),
+    if (!e.isDir) ('download', tr('Save to Downloads'), LucideIcons.download),
+    ('delete', tr('Delete'), LucideIcons.trash2),
   ];
 
   @override
