@@ -50,6 +50,8 @@ const _frame = {
     return null;
   };
   host.methods['companionClearHighlight'] = (_) => null;
+  // The panel tests below exercise the panel path; the denied-overlay path has its own test in workflow_fixes_test.
+  host.methods['overlayPermission'] = (_) => true;
   host.methods['companionHighlight'] = (c) {
     final a = (c.arguments as Map);
     calls.add('highlight ${a['x']},${a['y']},${a['w']},${a['h']}');
