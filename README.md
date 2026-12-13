@@ -86,20 +86,28 @@ flutter build apk --flavor full --release --split-per-abi --target-platform andr
 flutter build appbundle --flavor play --release --target-platform android-arm,android-arm64,android-x64
 ```
 
+Release builds are signed from `android/key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`,
+not in git); without it Gradle fails instead of falling back to the debug key. For a debug-signed local test build,
+add `-PallowDebugSigning=true`.
+
 Steps 1 and 2 generate files that are not in the repository (`jniLibs/`, `agent.zip`). Run them again after you
 change `tool/` or `agent/`.
 
 ## Releases and updates
 
-Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml): it builds the `full`
-APKs (one per ABI), signs them with the release key from the repository secrets (`KEYSTORE_BASE64`,
-`KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) and publishes a GitHub release. The version is the one in
+Every push to `main` that changes the app (test-only, docs, store and fastlane changes are skipped) runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml): it runs the agent and Flutter test suites, builds
+the `full` APKs (one per ABI), signs them with the release key from the repository secrets (`KEYSTORE_BASE64`,
+`KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), checks each signature against that key and publishes a GitHub
+release. A release without the signing secrets fails instead of publishing. Pull requests run the same tests and
+builds, get no signing key, and use `-PallowDebugSigning=true` for a debug-signed APK. The version is the one in
 `pubspec.yaml` with the patch and build numbers raised by the workflow run number, so every release is newer than
 the last and installs over it.
 
-A GitHub build checks this repository's latest release (Settings → About → App updates, and on its own every few
-hours). The APK is downloaded by Android's download manager, so it keeps going when the app is closed and can be
-cancelled at any time; its SHA-256 is checked before the installer opens.
+A GitHub build checks the latest release of `seseegy/griphub-releases` (set at build time; Settings → About → App
+updates, and on its own every few hours). The APK is downloaded by Android's download manager, so it keeps going when the app is closed and can be
+cancelled at any time. The release's SHA-256 digest is required: an update without one, or not served over HTTPS,
+is refused, and the digest is checked before the installer opens.
 
 ## Layout
 

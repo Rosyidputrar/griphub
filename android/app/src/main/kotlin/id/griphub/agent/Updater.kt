@@ -177,13 +177,15 @@ object Updater {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }
 
-    /** "started", "permission" (sent to the system setting first), "missing", "corrupt" or "error:…". */
+    /** "started", "permission" (sent to the system setting first), "missing", "missing_digest", "corrupt" or "error:…". */
     private fun install(context: Context): String {
         val prefs = prefs(context)
         val file = prefs.getString("file", null)?.let(::File)
         if (file == null || !file.exists() || status(context)["status"] != "done") return "missing"
+        // An update without a checksum cannot be verified, so refuse it instead of warning.
         val expected = prefs.getString("sha256", null)
-        if (!expected.isNullOrEmpty() && sha256(file) != expected) {
+        if (expected.isNullOrEmpty()) return "missing_digest"
+        if (sha256(file) != expected) {
             clear(context)
             return "corrupt"
         }
