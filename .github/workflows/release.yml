@@ -68,7 +68,7 @@ env:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.name }}
@@ -144,12 +144,16 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: agent/package-lock.json
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
+          # Pinned to the version every test/golden was verified on (and the stable channel at audit
+          # time): `channel: stable` alone meant each release built with whatever stable had become
+          # that day. Flutter 3.50.3 also keeps compileSdk/targetSdk 36.
+          flutter-version: "3.50.3"
           channel: stable
           cache: true
 
@@ -165,7 +169,7 @@ jobs:
 
       - name: Native runtime
         run: |
-          pip install lief
+          pip install --require-hashes -r tool/requirements.txt
           python tool/bundle_runtime.py
 
       - name: Agent host
@@ -308,7 +312,7 @@ jobs:
   finalize:
     if: github.event_name != 'pull_request'
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write

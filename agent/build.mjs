@@ -21,10 +21,29 @@ const piVersion = JSON.parse(
 ).version;
 
 // 1. Production install of the same pi version into a clean staging dir.
+//
+// The install is driven by the reviewed lockfile in pi-stage/, not by a floating
+// `npm install pi@version`: that resolved the whole transitive tree afresh on
+// every build, so a new patch of any dependency silently changed the shipped
+// agent.zip. npm ci installs exactly the locked tree and verifies every tarball
+// against its integrity hash. To bump pi (or refresh the tree), change the
+// version in agent/package.json, then regenerate the stage lock:
+//   cd agent/pi-stage && npm install --package-lock-only --omit=dev --ignore-scripts
+// The check below fails loudly when the two disagree.
+const stageManifest = join(here, "pi-stage", "package.json");
+const stageLock = join(here, "pi-stage", "package-lock.json");
+const lockedPi = JSON.parse(readFileSync(stageManifest, "utf8")).dependencies["@earendil-works/pi-coding-agent"];
+if (lockedPi !== piVersion) {
+	throw new Error(
+		`agent/pi-stage pins @earendil-works/pi-coding-agent ${lockedPi}, but agent/node_modules has ${piVersion}. ` +
+			"Regenerate agent/pi-stage/package-lock.json (see the comment above) so the staged tree matches the host.",
+	);
+}
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-writeFileSync(join(stage, "package.json"), JSON.stringify({ name: "griphub-agent", private: true, type: "module" }));
-execSync(`npm install --omit=dev --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@${piVersion}`, {
+cpSync(stageManifest, join(stage, "package.json"));
+cpSync(stageLock, join(stage, "package-lock.json"));
+execSync("npm ci --omit=dev --ignore-scripts --no-audit --no-fund", {
 	cwd: stage,
 	stdio: "inherit",
 });
