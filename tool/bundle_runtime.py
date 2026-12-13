@@ -12,6 +12,7 @@ Usage: python tool/bundle_runtime.py [arm64-v8a] [armeabi-v7a] [x86_64]
        (no arguments: all three)
 """
 
+import hashlib
 import io
 import lzma
 import shutil
@@ -62,6 +63,37 @@ SKIP = {
 SYSTEM = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libz.so"}
 
 PREFIX = "data/data/com.termux/files/usr/"
+
+
+class IntegrityError(Exception):
+    """A downloaded package does not match the metadata in the package index."""
+
+
+def verify_deb(deb, fields):
+    """Check a .deb payload against its entry in the Packages index.
+
+    Returns the verified SHA-256 hex digest. Raises IntegrityError when the
+    index carries no digest, the bytes do not match it, or the optional Size
+    field disagrees. Pure function: no network, no filesystem.
+    """
+    package = fields.get("Package", "?")
+    expected = fields.get("SHA256", "").strip().lower()
+    if not expected:
+        raise IntegrityError(f"{package}: package index has no SHA256")
+    actual = hashlib.sha256(deb).hexdigest()
+    if actual != expected:
+        raise IntegrityError(
+            f"{package}: SHA256 mismatch (index {expected}, downloaded {actual})"
+        )
+    size = fields.get("Size", "").strip()
+    if size:
+        if not size.isdigit():
+            raise IntegrityError(f"{package}: unparsable Size {size!r} in index")
+        if int(size) != len(deb):
+            raise IntegrityError(
+                f"{package}: Size mismatch (index {size}, downloaded {len(deb)})"
+            )
+    return actual
 
 
 def parse_index(text):
@@ -157,7 +189,15 @@ def bundle(arch, OUT):
     links = []
     for name in wanted:
         fields = pkgs[name]
-        deb = fetch(f"{REPO}/{fields['Filename']}", CACHE / fields["Filename"].rsplit("/", 1)[-1])
+        deb_path = CACHE / fields["Filename"].rsplit("/", 1)[-1]
+        deb = fetch(f"{REPO}/{fields['Filename']}", deb_path)
+        try:
+            verify_deb(deb, fields)
+        except IntegrityError as exc:
+            # Never extract a payload the index did not vouch for, and never
+            # leave it behind for the next run to pick up.
+            deb_path.unlink(missing_ok=True)
+            sys.exit(f"integrity check failed: {exc}; removed cached {deb_path}")
         with deb_data_tar(deb) as tar:
             for m in tar.getmembers():
                 path = m.name.lstrip("./")
