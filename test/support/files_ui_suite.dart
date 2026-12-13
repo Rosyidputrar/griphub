@@ -4,6 +4,7 @@ import 'package:griphub_agent/agent/agent_controller.dart';
 import 'package:griphub_agent/agent/agent_fs.dart';
 import 'package:griphub_agent/ui/files_screen.dart';
 import 'package:griphub_agent/ui/folder_picker.dart';
+import 'package:griphub_agent/ui/kit.dart';
 import 'package:griphub_agent/ui/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,9 +50,18 @@ void filesUiSuite(FsVariant variant) {
   }
 
   /// Lets real file I/O finish, then rebuilds. The screens chain several I/O calls, and the continuation after each
-  /// one only runs when the test pumps, so real waiting and pumping are interleaved.
+  /// one only runs when the test pumps, so real waiting and pumping are interleaved. The fence adds a resolve per
+  /// operation, so the fixed count can end just before the reload that follows a change: after it, wait for the
+  /// screen's busy bar/spinner to go, which is the visible sign that the reload has finished.
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 12; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    for (var i = 0; i < 20; i++) {
+      final working = find.byType(LinearProgressIndicator).evaluate().isNotEmpty ||
+          find.byType(BusySpinner).evaluate().isNotEmpty;
+      if (!working) return;
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
       await tester.pump(const Duration(milliseconds: 50));
     }
