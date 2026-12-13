@@ -56,6 +56,26 @@ Future<void> openChat(
   return Navigator.of(context).push(route);
 }
 
+/// Waits until the page transition that is pushing [route] has finished. [TransitionRoute.completed] is too late: it
+/// completes when the route is popped, not when it is on screen. An animation that is already done (or off) returns at
+/// once, so this also honours reduced motion.
+Future<void> _routeSettled(ModalRoute<void> route) async {
+  Animation<double>? animation = route.animation;
+  if (animation == null) {
+    await SchedulerBinding.instance.endOfFrame;
+    animation = route.animation;
+  }
+  if (animation == null || animation.status == AnimationStatus.completed) return;
+  final done = Completer<void>();
+  void listener(AnimationStatus status) {
+    if (status != AnimationStatus.completed && status != AnimationStatus.dismissed) return;
+    animation!.removeStatusListener(listener);
+    if (!done.isCompleted) done.complete();
+  }
+  animation.addStatusListener(listener);
+  await done.future;
+}
+
 /// The app's home: tabs plus a floating navigation bar.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.agent});
@@ -337,10 +357,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       case 'pick_model':
         if (!mounted) return;
         // The model sheet belongs over the chat, once its page transition has finished: a fixed wait both lagged behind
-        // a slow first frame and raced it. The route's own completion is instant when animations are off (MOT-11).
+        // a slow first frame and raced it. The transition is instant when animations are off (MOT-11).
         late final ModalRoute<void> chatRoute;
         unawaited(openChat(context, agent, onRoute: (route) => chatRoute = route));
-        await chatRoute.completed;
+        await _routeSettled(chatRoute);
         if (mounted && chatRoute.isCurrent) await showModelSheet(context, agent);
       case 'open_usage':
         if (mounted) await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => UsageScreen(agent: agent)));
