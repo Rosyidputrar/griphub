@@ -15,6 +15,7 @@ import 'jobs.dart';
 import 'models.dart';
 import 'offline_prompts.dart';
 import 'offline_queue.dart';
+import 'plan_tracker.dart';
 import 'remote_mode.dart';
 import 'sent_attachments.dart';
 import 'subagent_notifications.dart';
@@ -386,36 +387,20 @@ class AgentController extends ChangeNotifier {
         'key': ?key,
       });
 
-  /// Plans the user closed (todo_write call ids); kept for the app's lifetime.
-  final _dismissedPlans = <String>{};
-  Object? _todoKey;
-  TodoState? _todo;
+  /// The chat's plan: derived from the transcript, cached, with earlier plans the user dismissed.
+  late final plans = PlanTracker(
+    entries: entries,
+    tools: tools,
+    sessionId: () => sessionId,
+    notify: notifyListeners,
+  );
 
-  /// The agent's plan for the chat (see currentPlan), worked out once per change rather than on every rebuild.
-  TodoState? get todo {
-    final last = entries.lastOrNull;
-    final key = (
-      sessionId,
-      entries.length,
-      identityHashCode(last),
-      last is AssistantEntry ? (last.streaming, last.blocks.length) : null,
-      tools.length,
-      tools.values.where((t) => t.status == ToolStatus.failed).length,
-      _dismissedPlans.length,
-    );
-    if (key == _todoKey) return _todo;
-    _todoKey = key;
-    _todo = currentPlan(entries, tools: tools, dismissed: _dismissedPlans, saved: PlanStore.instance.recall(sessionId));
-    // Kept on disk so the plan outlives compaction.
-    if (_todo case final t? when t.currentTurn) PlanStore.instance.remember(sessionId, t);
-    return _todo;
-  }
+  /// The agent's plan for the chat (see [currentPlan]), worked out once per change rather than on
+  /// every rebuild.
+  TodoState? get todo => plans.todo;
 
   /// Hides a plan from an earlier turn that no longer applies.
-  void dismissPlan(String id) {
-    _dismissedPlans.add(id);
-    notifyListeners();
-  }
+  void dismissPlan(String id) => plans.dismiss(id);
 
   List<ProviderInfo> providers = const [];
   List<ModelInfo> models = const [];
