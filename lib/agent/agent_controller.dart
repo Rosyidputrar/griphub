@@ -14,6 +14,7 @@ import 'integrations.dart';
 import 'jobs.dart';
 import 'models.dart';
 import 'offline_prompts.dart';
+import 'memory_store.dart';
 import 'offline_queue.dart';
 import 'plan_tracker.dart';
 import 'remote_mode.dart';
@@ -828,66 +829,39 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Agent memory (agent/src/memory.ts)
 
+  /// Memory proposals, decisions and the memory screens' host calls.
+  late final memory = MemoryStore(
+    call: (type, args) => client.call<Object?>(type, args),
+    notify: notifyListeners,
+  );
+
   /// The agent's memory proposals by id, as decided so far (their cards show Save / Edit / Refuse until then).
-  final memoryProposals = <String, MemoryProposal>{};
+  Map<String, MemoryProposal> get memoryProposals => memory.proposals;
 
   /// What the user decided about the proposals in the loaded chat.
-  Future<void> _loadMemoryDecisions() async {
-    // Ids as the host wrote them; anything else in a saved chat (another type, a hand-edited file) is passed over.
-    final ids = [
-      for (final r in tools.values)
-        if (r.details?['proposal'] case {'id': final String id} when id.isNotEmpty) id,
-    ];
-    if (ids.isEmpty) return;
-    try {
-      final r = (await client.call<Map>('memory_proposals', {'ids': ids})).cast<String, dynamic>();
-      for (final v in r.values) {
-        final p = MemoryProposal((v as Map).cast<String, dynamic>());
-        memoryProposals[p.id] = p;
-      }
-    } catch (_) {}
-  }
+  Future<void> _loadMemoryDecisions() => memory.loadDecisions(tools);
 
   /// Saves a proposal (as proposed, or with the user's [text]) or refuses it.
-  Future<void> decideMemory(String proposalId, {required bool save, String? text}) async {
-    final r = await client.call<Map>('memory_decide', {
-      'proposalId': proposalId,
-      'action': save ? 'save' : 'reject',
-      'text': ?text,
-    });
-    final p = MemoryProposal(r.cast<String, dynamic>());
-    memoryProposals[p.id] = p;
-    notifyListeners();
-  }
-
-  Map<String, dynamic> _memoryArgs(String layer, String? project) => {'layer': layer, 'project': ?project};
+  Future<void> decideMemory(String proposalId, {required bool save, String? text}) =>
+      memory.decide(proposalId, save: save, text: text);
 
   /// A layer's entries, where they are kept (phone or server), and whether memory is on.
-  Future<({List<MemoryEntry> entries, String host, bool on})> memoryList(String layer, {String? project}) async {
-    final r = (await client.call<Map>('memory_list', _memoryArgs(layer, project))).cast<String, dynamic>();
-    return (
-      entries: [for (final e in (r['entries'] as List? ?? const [])) MemoryEntry((e as Map).cast<String, dynamic>())],
-      host: r['host'] as String? ?? 'phone',
-      on: r['on'] != false,
-    );
-  }
+  Future<({List<MemoryEntry> entries, String host, bool on})> memoryList(String layer, {String? project}) =>
+      memory.list(layer, project: project);
 
   Future<void> memoryAdd(String layer, String text, {String? project}) =>
-      client.call('memory_add', {..._memoryArgs(layer, project), 'text': text});
+      memory.add(layer, text, project: project);
 
   Future<void> memoryUpdate(String layer, String id, String text, {String? project}) =>
-      client.call('memory_update', {..._memoryArgs(layer, project), 'entryId': id, 'text': text});
+      memory.update(layer, id, text, project: project);
 
   Future<void> memoryRemove(String layer, String id, {String? project}) =>
-      client.call('memory_remove', {..._memoryArgs(layer, project), 'entryId': id});
+      memory.remove(layer, id, project: project);
 
-  Future<void> memoryClear(String layer, {String? project}) => client.call('memory_clear', _memoryArgs(layer, project));
+  Future<void> memoryClear(String layer, {String? project}) => memory.clear(layer, project: project);
 
   /// What a chat started with (the open one when [path] is null); null when it kept none.
-  Future<MemorySnapshotInfo?> memorySnapshot([String? path]) async {
-    final r = await client.call<Object?>('memory_snapshot', {'path': ?path});
-    return r is Map ? MemorySnapshotInfo(r.cast<String, dynamic>()) : null;
-  }
+  Future<MemorySnapshotInfo?> memorySnapshot([String? path]) => memory.snapshot(path);
 
   /// The open chat's routing log; an older host without the smart router has none.
   Future<void> _loadRoutingLog() async {
@@ -1238,7 +1212,7 @@ class AgentController extends ChangeNotifier {
       // A memory proposal was made or decided (agent/src/memory.ts).
       case 'memory_proposal':
         final p = MemoryProposal((record['proposal'] as Map).cast<String, dynamic>());
-        memoryProposals[p.id] = p;
+        memory.put(p);
         notifyListeners();
       // "ingat ini": kept at once, or refused (a secret, not a fact): said quietly in the chat.
       case 'memory_saved':
