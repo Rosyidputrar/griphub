@@ -1,6 +1,7 @@
 // The queue is its own object (ARS-03), not a set of fields on AgentController. These pin its
 // ownership of order, per-chat filtering, persistence, flush/refusal/retry and the attachment
 // callbacks without booting a controller or an AgentClient.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ class _Link implements OfflineTransport {
   bool up = false;
   final sent = <String>[];
   Object? Function(String text)? answer;
+  Completer<void>? block;
 
   @override
   bool get isRemote => remote;
@@ -24,6 +26,7 @@ class _Link implements OfflineTransport {
 
   @override
   Future<Object?> prompt(String text, {List<Map<String, String>> images = const []}) async {
+    if (block != null) await block!.future;
     sent.add(text);
     return answer?.call(text) ?? {'queued': 'q-${sent.length}'};
   }
@@ -122,6 +125,34 @@ void main() {
     await q.retry(q.prompts.first.id);
     expect(link.sent, ['one', 'one', 'two']);
     expect(q.prompts, isEmpty);
+  });
+
+  test('a flush already running is not entered twice', () async {
+    link.up = true;
+    final gate = Completer<void>();
+    link.block = gate;
+    final q = queue()..load();
+    q.hold('one');
+    final first = q.flush();
+    await Future<void>.delayed(Duration.zero);
+    await q.flush();
+    expect(link.sent, isEmpty, reason: 'the first flush is still waiting on the host; the second is a no-op');
+    gate.complete();
+    await first;
+    expect(link.sent, ['one']);
+    expect(q.prompts, isEmpty);
+  });
+
+  test('a refused head is not resent by a later flush', () async {
+    link.up = true;
+    final q = queue()..load();
+    q.replaceAll([
+      OfflinePrompt(id: 'one', text: 'one', error: 'refused'),
+      OfflinePrompt(id: 'two', text: 'two'),
+    ]);
+    await q.flush();
+    expect(link.sent, isEmpty, reason: 'the refused head stops the queue until retry/drop');
+    expect(q.prompts.first.error, 'refused');
   });
 
   test('drop returns the message and removes it from memory and disk', () {

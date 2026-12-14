@@ -54,7 +54,7 @@ class OfflineQueue {
   final void Function(List<SentAttachment> attachments) retractAttachments;
   final OfflinePromptStore _store;
 
-  List<OfflinePrompt> _prompts = const [];
+  List<OfflinePrompt> _prompts = [];
   int _ids = 0;
   bool _flushing = false;
 
