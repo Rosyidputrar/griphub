@@ -418,8 +418,8 @@ builder: (context, scroll) => _IssueSheet(
     return LayoutBuilder(
       builder: (context, box) {
         // On a short screen (568 dp at 1.3x, landscape) the commit form is taller than the space left under the list.
-        // It gets at most half the body and scrolls inside that, so the Commit button is never clipped off-screen.
-        final maxBar = box.maxHeight.isFinite ? box.maxHeight * 0.5 : double.infinity;
+        // Keep at least 100 dp for the list; the form scrolls inside whatever it gets, so nothing is clipped off-screen.
+        final maxBar = box.maxHeight.isFinite ? (box.maxHeight - 100).clamp(0.0, box.maxHeight) : double.infinity;
         return Column(
           children: [
             Expanded(

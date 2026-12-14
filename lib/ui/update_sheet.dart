@@ -146,13 +146,14 @@ class _UpdateSheet extends StatelessWidget {
                   child: LinearProgressIndicator(value: d.status == 'running' ? d.progress : null, minHeight: 6),
                 ),
                 const SizedBox(height: 8),
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  alignment: WrapAlignment.spaceBetween,
                   children: [
-                    Expanded(
-                      child: Text(
-                        tr(d.reasonText ?? (d.status == 'pending' ? 'Starting…' : 'Downloading')),
-                        style: text.bodySmall,
-                      ),
+                    Text(
+                      tr(d.reasonText ?? (d.status == 'pending' ? 'Starting…' : 'Downloading')),
+                      style: text.bodySmall,
                     ),
                     Text(
                       d.total > 0

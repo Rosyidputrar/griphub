@@ -78,12 +78,14 @@ void main() {
     FakeHost();
     await pumpLook(tester, wide, NetworkScreen(agent: newAgent()), height: 900);
     await settle(tester);
-    final scrollable = tester.state<ScrollableState>(find.byType(Scrollable).first);
-    scrollable.position.jumpTo(300);
+    final before = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    before.position.jumpTo(300);
     await tester.pump();
     tester.view.physicalSize = const Size(700 * 2, 900 * 2);
     await tester.pump();
-    expect(scrollable.position.pixels, closeTo(300, 0.5), reason: 'ContentWidth keeps the same child/widget across 720');
+    final after = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    expect(identical(before, after), isTrue, reason: 'the same scrollable survives the 720 crossing');
+    expect(after.position.pixels, closeTo(300, 0.5), reason: 'the list keeps its place');
   });
 
   testWidgets('network keeps its list at 720', (tester) async {

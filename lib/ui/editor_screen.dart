@@ -147,8 +147,9 @@ class _EditorScreenState extends State<EditorScreen>
   /// Back from another app or screen: an unedited buffer quietly follows the disk.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_dirty && !_loading && !_binary)
+    if (state == AppLifecycleState.resumed && !_dirty && !_loading && !_binary) {
       _reloadIfChanged();
+    }
   }
 
   /// This phone's files, or the server's (server_agent.md, phase 5).
@@ -309,9 +310,10 @@ class _EditorScreenState extends State<EditorScreen>
       changed = await _changedOnDisk();
     } catch (e) {
       // The server cannot be reached: nothing is written, the edits stay.
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(friendlyError(e))));
+      }
       return false;
     }
     if (changed) {
@@ -664,8 +666,9 @@ class _EditorScreenState extends State<EditorScreen>
 
   String get _relativePath {
     final cwd = widget.agent.cwd;
-    if (cwd.isNotEmpty && widget.path.startsWith('$cwd/'))
+    if (cwd.isNotEmpty && widget.path.startsWith('$cwd/')) {
       return widget.path.substring(cwd.length + 1);
+    }
     return widget.path;
   }
 
@@ -785,8 +788,7 @@ class _EditorScreenState extends State<EditorScreen>
               controller: controller,
               readOnly: readOnly,
               narrow:
-                  MediaQuery.sizeOf(context).width < 400 &&
-                  (MediaQuery.sizeOf(context).width < 360 || MediaQuery.textScalerOf(context).scale(1) >= 1.2),
+                  MediaQuery.sizeOf(context).width < 400 || MediaQuery.textScalerOf(context).scale(1) >= 1.2,
             ),
             toolbarController: MobileSelectionToolbarController(
               builder: _toolbar,
@@ -968,13 +970,13 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
       child: Column(
         children: [
           firstRow,
-          if (buttonsRow != null) buttonsRow,
+          ?buttonsRow,
           if (v.replaceMode)
             SizedBox(
               height: _row,
               child: Row(
                 children: [
-                  const SizedBox(width: 40),
+                  const SizedBox(width: 48),
                   Expanded(
                     child: _field(
                       context,
@@ -1012,7 +1014,7 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
   ) {
     final p = context.palette;
     return SizedBox(
-      height: 34,
+      height: _row,
       child: TextField(
         controller: c,
         focusNode: f,
@@ -1067,9 +1069,10 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
       toggled: on,
       label: semanticsLabel,
       excludeSemantics: true,
+      onTap: onTap,
       child: SizedBox(
-        width: narrow ? 48 : null,
-        height: narrow ? 48 : null,
+        width: 48,
+        height: 48,
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(Radii.sm),

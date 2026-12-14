@@ -168,12 +168,12 @@ void main() {
     await _open(tester, newAgent(), look: const Look(width: 320, textScale: 2.0));
     collectLayoutErrors(tester, 'update sheet 2x');
     expect(layoutErrors, isEmpty, reason: 'the sheet scrolls instead of overflowing');
-    await tester.scrollUntilVisible(
-      find.text('Check for updates automatically'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
+    final scrollable = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    expect(scrollable.position.maxScrollExtent, greaterThan(0), reason: 'the sheet content really scrolls');
+    await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+    await tester.pump();
     expect(find.text('Check for updates automatically'), findsOneWidget);
+    expect(tester.getRect(find.text('Check for updates automatically')).bottom, lessThanOrEqualTo(844));
     await _close(tester);
   });
 
@@ -186,6 +186,21 @@ void main() {
     final skip = find.widgetWithText(TextButton, 'Skip this version');
     final later = find.widgetWithText(TextButton, 'Later');
     expect(tester.getRect(later).top, greaterThanOrEqualTo(tester.getRect(skip).bottom), reason: 'stacked at the boundary');
+    await _close(tester);
+  });
+
+  testWidgets('at 320 dp / 2x the downloading progress row wraps instead of overflowing', (tester) async {
+    _updaterIn(
+      UpdatePhase.downloading,
+      download: UpdateDownload({'status': 'running', 'downloaded': 50, 'total': 200, 'version': '1.0.138'}),
+    );
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), null));
+    await _open(tester, newAgent(), look: const Look(width: 320, textScale: 2.0));
+    collectLayoutErrors(tester, 'update downloading 2x');
+    expect(layoutErrors, isEmpty);
+    expect(find.textContaining('25%'), findsOneWidget);
     await _close(tester);
   });
 

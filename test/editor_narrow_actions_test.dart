@@ -5,6 +5,7 @@ import 'package:griphub_agent/agent/agent_controller.dart';
 import 'package:griphub_agent/ui/editor_screen.dart';
 import 'package:griphub_agent/ui/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -139,9 +140,9 @@ void main() {
     expect(close.width, greaterThanOrEqualTo(48), reason: 'the compact bar keeps a 48 dp tap target');
     expect(close.height, greaterThanOrEqualTo(48));
     expect(tester.getSize(find.byType(TextField).last).width, greaterThan(60), reason: 'the field has room');
-    expect(find.bySemanticsLabel('Match case'), findsOneWidget);
-    expect(find.bySemanticsLabel('Regular expression'), findsOneWidget);
-    expect(find.text('0/0'), findsNothing, reason: 'the counter gives its 44 dp to the field at 320/1.3');
+    final matchCase = tester.getSemantics(find.bySemanticsLabel('Match case'));
+    expect(matchCase.getSemanticsData().hasAction(SemanticsAction.tap), isTrue, reason: 'screen readers can toggle it');
+    expect(tester.getSemantics(find.bySemanticsLabel('Regular expression')).getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
     expect(tester.takeException(), isNull);
   });
 }

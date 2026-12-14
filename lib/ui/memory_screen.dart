@@ -283,7 +283,14 @@ class _MemoryScreenState extends State<MemoryScreen> {
       ),
       floatingActionButton: d == null
           ? null
-          : FloatingActionButton.small(onPressed: _saving ? null : _add, tooltip: tr('Add to memory'), child: const Icon(LucideIcons.plus)),
+          : Padding(
+              padding: EdgeInsets.only(right: ContentWidth.insetFor(MediaQuery.sizeOf(context).width)),
+              child: FloatingActionButton.small(
+                onPressed: _saving ? null : _add,
+                tooltip: tr('Add to memory'),
+                child: const Icon(LucideIcons.plus),
+              ),
+            ),
       body: ContentWidth(child: _error != null
           ? ErrorNotice(error: _error, onRetry: _load, center: true)
           : d == null

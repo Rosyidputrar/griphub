@@ -823,6 +823,9 @@ class ContentWidth extends StatelessWidget {
   final Widget child;
   final double max;
 
+  /// The left inset a [max]-wide column gets on a screen this wide. A floating button uses it to sit on the column.
+  static double insetFor(double width, {double max = 720}) => width.isFinite && width > max ? (width - max) / 2 : 0;
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {

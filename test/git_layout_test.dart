@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/ui/git_screen.dart';
+import 'package:griphub_agent/ui/kit.dart';
 
 import 'golden/harness.dart';
 
@@ -128,6 +129,15 @@ void main() {
     },
   );
 
+  testWidgets('at 390 dp / 2.2x on a tall phone the Commit button is visible without scrolling', (tester) async {
+    const look = Look(width: 390, textScale: 2.2);
+    await pumpGit(tester, look, height: 844);
+    collectLayoutErrors(tester, 'git tall 2.2');
+    expectNoOverflow('the commit form on a tall phone');
+    final commit = tester.getRect(find.byType(PrimaryButton));
+    expect(commit.bottom, lessThanOrEqualTo(844), reason: 'the form leaves room for the primary action');
+  });
+
   for (final (look, height) in const [
     (Look(width: 320, textScale: 1.3), 568.0),
     (Look(width: 320, textScale: 2.0), 568.0),
@@ -141,6 +151,9 @@ void main() {
         expectNoOverflow('the commit form on a short screen');
         expect(find.text('Commit'), findsOneWidget, reason: 'the commit form is still there');
         expect(find.byType(SingleChildScrollView), findsWidgets, reason: 'the form can scroll when it does not fit');
+        await tester.scrollUntilVisible(find.text('Commit'), 100, scrollable: find.byType(Scrollable).last);
+        final commit = tester.getRect(find.byType(PrimaryButton));
+        expect(commit.center.dy, lessThanOrEqualTo(height), reason: 'Commit is reachable and tappable');
       },
     );
   }

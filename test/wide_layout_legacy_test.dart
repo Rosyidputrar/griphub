@@ -5,10 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/ui/changes_screen.dart';
 import 'package:griphub_agent/ui/griphub_screen.dart';
 import 'package:griphub_agent/ui/kit.dart';
+import 'package:griphub_agent/ui/links.dart';
 import 'package:griphub_agent/ui/mcp_screen.dart';
 import 'package:griphub_agent/ui/memory_screen.dart';
 import 'package:griphub_agent/ui/model_board_screen.dart';
 import 'package:griphub_agent/ui/panel_settings_screen.dart';
+import 'package:griphub_agent/ui/review_screen.dart';
 import 'package:griphub_agent/ui/search_screen.dart';
 import 'package:griphub_agent/ui/server_guide.dart';
 import 'package:griphub_agent/ui/skills_screen.dart';
@@ -79,6 +81,8 @@ void main() {
     await pumpLook(tester, wide, MemoryScreen(agent: newAgent()), height: 900);
     await settle(tester);
     expectBodyWidth(tester, 'memory', find.byType(ListView).first);
+    final fab = tester.getRect(find.byType(FloatingActionButton));
+    expect(fab.right, closeTo(744, 1), reason: 'the FAB sits on the 720 column, not the screen edge');
   });
 
   testWidgets('Usage keeps its list at 720', (tester) async {
@@ -186,6 +190,45 @@ void main() {
     await pumpLook(tester, wide, SkillsScreen(agent: newAgent()), height: 900);
     await settle(tester);
     expectBodyWidth(tester, 'skills', find.byType(ListView).first);
+  });
+
+  testWidgets('Review changes keeps its list at 720', (tester) async {
+    final host = FakeHost();
+    host.answers['git_review'] = (_) => {
+      'repo': true,
+      'root': '/tmp/review',
+      'branch': 'main',
+      'files': [
+        {'path': 'lib/main.dart', 'code': ' M', 'staged': false, 'unstaged': true, 'untracked': false},
+      ],
+      'stats': {
+        'lib/main.dart': {'additions': 2, 'deletions': 1, 'binary': false},
+      },
+    };
+    host.answers['git_commit_message'] = (_) => 'A message';
+    host.answers['git_diff'] = (_) => {'patch': 'diff --git a/lib/main.dart b/lib/main.dart\n+one\n-one\n'};
+    await pumpLook(tester, wide, ReviewScreen(agent: newAgent()..cwd = '/tmp/review'), height: 900);
+    await settle(tester);
+    expectBodyWidth(tester, 'review', find.byType(ListView).first);
+  });
+
+  testWidgets('Trusted domains keeps its list at 720', (tester) async {
+    FakeHost();
+    await pumpLook(tester, wide, const TrustedDomainsScreen(), height: 900);
+    await settle(tester);
+    expectBodyWidth(tester, 'trusted domains', find.byType(ListView).first);
+  });
+
+  testWidgets('Routing log keeps its list at 720', (tester) async {
+    final host = FakeHost();
+    host.answers['routing_log'] = (_) => {
+      'log': [
+        {'kind': 'on', 'turn': 0},
+      ],
+    };
+    await pumpLook(tester, wide, RoutingLogScreen(agent: newAgent()), height: 900);
+    await settle(tester);
+    expectBodyWidth(tester, 'routing log', find.byType(ListView).first);
   });
 
   testWidgets('Changes keeps its list at 720', (tester) async {
