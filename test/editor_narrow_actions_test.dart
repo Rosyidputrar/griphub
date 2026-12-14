@@ -104,6 +104,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('at 400 dp and 1x the find bar still gives the field two rows', (tester) async {
+    await open(tester, width: 400, textScale: 1);
+    await tester.tap(find.byTooltip('Find'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.getSize(find.byType(TextField).last).width, greaterThan(200));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('at 390 dp and 1.15x the back button plus icons no longer squeeze the title', (tester) async {
     await open(tester, width: 390, textScale: 1.15);
     expect(find.byTooltip('Undo'), findsNothing);

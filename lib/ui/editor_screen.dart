@@ -1067,6 +1067,7 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
     return Semantics(
       button: true,
       toggled: on,
+      focusable: true,
       label: semanticsLabel,
       excludeSemantics: true,
       onTap: onTap,
