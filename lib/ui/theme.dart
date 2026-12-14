@@ -349,9 +349,6 @@ class Sizes {
 
   /// The main call to action ([PrimaryButton]), a little taller than the rest.
   static const double buttonLarge = 54;
-
-  /// A button inside a card, where space is tighter than on a page.
-  static const double buttonSmall = 44;
 }
 
 /// Corner-radius scale. Pick by what the shape is, not by a pixel value:

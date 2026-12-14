@@ -490,36 +490,7 @@ builder: (context, scroll) => _IssueSheet(
                   decoration: InputDecoration(hintText: tr('Commit message')),
                 ),
                 const SizedBox(height: 6),
-                Row(
-                  children: [
-                    InkWell(
-                      borderRadius: BorderRadius.circular(Radii.md),
-                      onTap: () => setState(() => _commitAll = !_commitAll),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              _commitAll ? LucideIcons.squareCheck : LucideIcons.square,
-                              size: 18,
-                              color: _commitAll ? p.text : p.muted,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(tr('Commit all changes'), style: text.bodySmall?.copyWith(color: p.text)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const Spacer(),
-                    if (_github)
-                      TextButton.icon(
-                        onPressed: _createPr,
-                        icon: const Icon(LucideIcons.gitPullRequest, size: 16),
-                        label: Text(tr('Create pull request')),
-                      ),
-                  ],
-                ),
+                _commitOptions(context),
                 const SizedBox(height: 6),
                 PrimaryButton(
                   label: tr('Commit'),
@@ -532,6 +503,83 @@ builder: (context, scroll) => _IssueSheet(
           ),
         ),
       ],
+    );
+  }
+
+  /// The "Commit all changes" checkbox and, on GitHub, "Create pull request".
+  ///
+  /// They share a line while both labels fit — the checkbox on the left and the PR button on the right. On a narrow
+  /// phone or with large text the labels cannot, so the PR button moves to its own right-aligned line rather than
+  /// running off the edge.
+  Widget _commitOptions(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final checkbox = InkWell(
+      borderRadius: BorderRadius.circular(Radii.md),
+      onTap: () => setState(() => _commitAll = !_commitAll),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _commitAll ? LucideIcons.squareCheck : LucideIcons.square,
+              size: 18,
+              color: _commitAll ? p.text : p.muted,
+            ),
+            const SizedBox(width: 6),
+            Flexible(child: Text(tr('Commit all changes'), style: text.bodySmall?.copyWith(color: p.text))),
+          ],
+        ),
+      ),
+    );
+    final pr = TextButton.icon(
+      onPressed: _createPr,
+      icon: const Icon(LucideIcons.gitPullRequest, size: 16),
+      label: Text(tr('Create pull request')),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // The two labels at this text size, plus their icon and padding (28 dp for the checkbox, 52 dp for the
+        // button). A two-line label is measured on one line on purpose: it is given its own line below.
+        final scaler = MediaQuery.textScalerOf(context);
+        double labelWidth(String label, TextStyle? style) {
+          final painter = TextPainter(
+            text: TextSpan(text: label, style: style),
+            textScaler: scaler,
+            maxLines: 1,
+            textDirection: Directionality.of(context),
+          )..layout();
+          final width = painter.width;
+          painter.dispose();
+          return width;
+        }
+
+        final needed =
+            28 +
+            labelWidth(tr('Commit all changes'), text.bodySmall) +
+            (_github ? 52 + labelWidth(tr('Create pull request'), text.labelLarge) : 0);
+        if (needed > constraints.maxWidth) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(alignment: AlignmentDirectional.centerStart, child: checkbox),
+              if (_github) ...[
+                const SizedBox(height: 4),
+                Align(alignment: AlignmentDirectional.centerEnd, child: pr),
+              ],
+            ],
+          );
+        }
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(child: checkbox),
+            if (_github) pr,
+          ],
+        );
+      },
     );
   }
 

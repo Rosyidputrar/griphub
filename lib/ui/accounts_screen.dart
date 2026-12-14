@@ -237,12 +237,7 @@ class _Header extends StatelessWidget {
   final Widget? trailing;
 
   @override
-  Widget build(BuildContext context) => SectionLabel(
-    label,
-    trailing: trailing,
-    // The list's rows start 4 dp in; a header with an action sits flush with that action's touch box.
-    padding: EdgeInsets.fromLTRB(4, 24, 0, trailing == null ? 8 : 0),
-  );
+  Widget build(BuildContext context) => SectionLabel(label, trailing: trailing);
 }
 
 class _Card extends StatelessWidget {

@@ -1144,7 +1144,7 @@ class _ConnectCard extends StatelessWidget {
             style: FilledButton.styleFrom(
               backgroundColor: Colors.white,
               foregroundColor: const Color(0xFF111113),
-              minimumSize: const Size(0, 44),
+              minimumSize: const Size(0, Sizes.touch),
             ),
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(agent: agent))),
             child: Text(tr('Add API key')),
