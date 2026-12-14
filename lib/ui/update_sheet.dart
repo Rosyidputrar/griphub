@@ -228,25 +228,27 @@ class _UpdateSheet extends StatelessWidget {
       case UpdatePhase.checking:
         return [const Center(child: BusySpinner(size: 22))];
       case UpdatePhase.available:
+        final skip = TextButton(
+          onPressed: () async {
+            await updater.skip(release!.version);
+            if (context.mounted) Navigator.pop(context);
+          },
+          child: Text(tr('Skip this version')),
+        );
+        final later = TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Later')));
+        // Half a 320 dp sheet each wraps "Skip this version"; stacked, both read in one line.
+        final stacked =
+            MediaQuery.sizeOf(context).width < 360 || MediaQuery.textScalerOf(context).scale(1) > 1.2;
         return [
           PrimaryButton(label: tr('Update now'), icon: LucideIcons.download, onPressed: updater.startDownload),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextButton(
-                  onPressed: () async {
-                    await updater.skip(release!.version);
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                  child: Text(tr('Skip this version')),
-                ),
-              ),
-              Expanded(
-                child: TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Later'))),
-              ),
-            ],
-          ),
+          if (stacked) ...[
+            skip,
+            later,
+          ] else
+            Row(
+              children: [Expanded(child: skip), Expanded(child: later)],
+            ),
         ];
       case UpdatePhase.downloading:
         return [

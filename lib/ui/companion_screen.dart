@@ -182,7 +182,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
     );
     return Scaffold(
       appBar: AppBar(title: Text(tr('Screen companion'))),
-      body: ListView(
+      body: ContentWidth(child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
         children: [
           Text(tr('Stuck in another app? GripHub looks and guides you'), style: text.headlineSmall),
@@ -230,7 +230,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 }

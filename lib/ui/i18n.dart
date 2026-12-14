@@ -1245,6 +1245,8 @@ const _id = <String, String>{
   'Edit template': 'Edit template',
   'Real Linux on your phone': 'Linux sungguhan di HP kamu',
   'Install packages with apt or apk': 'Pasang paket dengan apt atau apk',
+  'apt, glibc. Best compatibility: pip wheels, Node native modules.': 'apt, glibc. Paling kompatibel: pip wheel, modul native Node.',
+  'apk, musl. Tiny and fast; some prebuilt binaries won\'t run.': 'apk, musl. Kecil dan cepat; sebagian binary pra-bangun tidak jalan.',
   'Agent shell': 'Shell agent',
   'Install {name}': 'Pasang {name}',
   'Use as the agent\'s shell': 'Jadikan shell agent',

@@ -117,7 +117,7 @@ class _SubagentSettingsScreenState extends State<SubagentSettingsScreen> {
         EdgeInsets label() => EdgeInsets.fromLTRB(4, compact ? 14 : 22, 4, compact ? 8 : 10);
         return Scaffold(
           appBar: AppBar(title: Text(tr('Subagent'))),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: EdgeInsets.fromLTRB(16, 4, 16, compact ? 24 : 40),
             children: [
               SurfaceCard(
@@ -300,7 +300,7 @@ class _SubagentSettingsScreenState extends State<SubagentSettingsScreen> {
                 ),
               ),
             ],
-          ),
+          )),
         );
       },
     );

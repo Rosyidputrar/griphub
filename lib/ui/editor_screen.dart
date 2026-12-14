@@ -447,6 +447,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final p = context.palette;
     final t = Theme.of(context).textTheme;
     final ready = !_loading && !_binary && _error == null;
+    // Five icons leave the title about 60 px on a 320 dp phone at 1.3x, so the less-used ones move into the menu.
+    final roomy = MediaQuery.sizeOf(context).width >= 380 && MediaQuery.textScalerOf(context).scale(1) <= 1.15;
     // Back closes the find bar first, then asks about unsaved changes, then leaves.
     return ValueListenableBuilder<CodeFindValue?>(
       valueListenable: _find,
@@ -506,7 +508,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               ],
             ),
             actions: [
-              if (ready && !_readOnly) ...[
+              if (ready && !_readOnly && roomy) ...[
                 IconButton(
                   tooltip: tr('Undo'),
                   icon: const Icon(LucideIcons.undo2, size: 20),
@@ -518,7 +520,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                   onPressed: _canRedo ? _controller.redo : null,
                 ),
               ],
-              if (ready)
+              if (ready && roomy)
                 IconButton(tooltip: tr('Find'), icon: const Icon(LucideIcons.search, size: 20), onPressed: _toggleFind),
               if (ready && !_readOnly)
                 IconButton(
@@ -532,10 +534,18 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                 PopupMenuButton<String>(
                   icon: const Icon(LucideIcons.ellipsisVertical, size: 20),
                   onSelected: (v) {
+                    if (v == 'undo') _controller.undo();
+                    if (v == 'redo') _controller.redo();
+                    if (v == 'find') _toggleFind();
                     if (v == 'preview') _preview();
                     if (v == 'copy') _copyAll();
                   },
                   itemBuilder: (_) => [
+                    if (!roomy && !_readOnly) ...[
+                      PopupMenuItem(value: 'undo', enabled: _canUndo, child: Text(tr('Undo'))),
+                      PopupMenuItem(value: 'redo', enabled: _canRedo, child: Text(tr('Redo'))),
+                    ],
+                    if (!roomy) PopupMenuItem(value: 'find', child: Text(tr('Find'))),
                     if (_previewable) PopupMenuItem(value: 'preview', child: Text(tr('Preview'))),
                     PopupMenuItem(value: 'copy', child: Text(tr('Copy all'))),
                   ],
@@ -746,6 +756,7 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
               children: [
                 if (!readOnly)
                   _icon(
+                    context,
                     v.replaceMode ? LucideIcons.chevronDown : LucideIcons.chevronRight,
                     'Replace',
                     controller.toggleMode,
@@ -764,9 +775,21 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
                     style: t.labelSmall?.copyWith(color: p.muted, fontFamily: mono),
                   ),
                 ),
-                _icon(LucideIcons.chevronUp, 'Previous', v.result == null ? null : controller.previousMatch, p.text),
-                _icon(LucideIcons.chevronDown, 'Next', v.result == null ? null : controller.nextMatch, p.text),
-                _icon(LucideIcons.x, 'Close', controller.close, p.text),
+                _icon(
+                  context,
+                  LucideIcons.chevronUp,
+                  'Previous',
+                  v.result == null ? null : controller.previousMatch,
+                  p.text,
+                ),
+                _icon(
+                  context,
+                  LucideIcons.chevronDown,
+                  'Next',
+                  v.result == null ? null : controller.nextMatch,
+                  p.text,
+                ),
+                _icon(context, LucideIcons.x, 'Close', controller.close, p.text),
               ],
             ),
           ),
@@ -784,8 +807,15 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
                       'Replace',
                     ),
                   ),
-                  _icon(LucideIcons.replace, 'Replace', v.result == null ? null : controller.replaceMatch, p.text),
                   _icon(
+                    context,
+                    LucideIcons.replace,
+                    'Replace',
+                    v.result == null ? null : controller.replaceMatch,
+                    p.text,
+                  ),
+                  _icon(
+                    context,
                     LucideIcons.replaceAll,
                     'Replace all',
                     v.result == null ? null : controller.replaceAllMatches,
@@ -841,11 +871,15 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
     );
   }
 
-  Widget _icon(IconData icon, String tooltip, VoidCallback? onTap, Color color) {
+  Widget _icon(BuildContext context, IconData icon, String tooltip, VoidCallback? onTap, Color color) {
+    // The field needs the room: on a 320 dp phone at 1.3x the controls alone were wider than the bar.
+    final compact =
+        MediaQuery.sizeOf(context).width < 360 && MediaQuery.textScalerOf(context).scale(1) > 1.2;
     return IconButton(
       tooltip: tooltip,
       iconSize: 18,
       color: color,
+      visualDensity: compact ? VisualDensity.compact : null,
       onPressed: onTap,
       icon: Icon(icon),
     );

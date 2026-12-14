@@ -129,7 +129,7 @@ class _SyncScreenState extends State<SyncScreen> {
     final text = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(title: Text(tr('GitHub sync'))),
-      body: ListenableBuilder(
+      body: ContentWidth(child: ListenableBuilder(
         listenable: it,
         builder: (context, _) {
           final s = it.sync;
@@ -269,7 +269,7 @@ class _SyncScreenState extends State<SyncScreen> {
             ],
           );
         },
-      ),
+      )),
     );
   }
 }

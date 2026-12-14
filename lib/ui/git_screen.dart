@@ -285,7 +285,7 @@ builder: (context, scroll) => _IssueSheet(
           IconButton(tooltip: tr('Refresh'), icon: const Icon(LucideIcons.refreshCw), onPressed: _refresh),
         ],
       ),
-      body: s == null
+      body: ContentWidth(child: s == null
           ? const Center(child: BusySpinner.page())
           : !s.isRepo
           ? _notRepo(context)
@@ -301,7 +301,7 @@ builder: (context, scroll) => _IssueSheet(
                   },
                 ),
               ],
-            ),
+            )),
     );
   }
 

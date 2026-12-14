@@ -808,7 +808,7 @@ class _ServerScreenState extends State<ServerScreen> {
               const SizedBox(width: 4),
             ],
           ),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
             children: [
               SurfaceCard(
@@ -867,7 +867,7 @@ class _ServerScreenState extends State<ServerScreen> {
               if (mode.active && link.connected && agent.integrations.settings != null) ..._notifications(context),
               ..._help(context),
             ],
-          ),
+          )),
         );
       },
     );

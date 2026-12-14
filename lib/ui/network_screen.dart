@@ -86,7 +86,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                 ),
             ],
           ),
-          body: s == null
+          body: ContentWidth(child: s == null
               ? const Center(child: BusySpinner(size: 20))
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
@@ -338,7 +338,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                       onSaved: (v) => _save({'anthropicSearchModel': v}),
                     ),
                   ],
-                ),
+                )),
         );
       },
     );

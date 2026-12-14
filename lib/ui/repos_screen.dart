@@ -103,7 +103,7 @@ class _ReposScreenState extends State<ReposScreen> {
                 ),
               ),
             )
-          : Column(
+          : ContentWidth(child: Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -149,7 +149,7 @@ class _ReposScreenState extends State<ReposScreen> {
                   ),
                 ),
               ],
-            ),
+            )),
     );
   }
 }

@@ -636,7 +636,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
             const SizedBox(width: 4),
           ],
         ),
-        body: Column(
+        body: ContentWidth(child: Column(
           children: [
             _Breadcrumbs(root: _root, dir: _dir, onTap: _go),
             if (_entries.isNotEmpty) _sortBar(context),
@@ -644,7 +644,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
             BusyBar(busy: busy() || (_loading && _entries.isNotEmpty)),
             Expanded(child: _list(context)),
           ],
-        ),
+        )),
       ),
     );
   }

@@ -88,7 +88,7 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
             child: Text(tr('No versions to show yet.'), style: Theme.of(context).textTheme.bodyMedium),
           ),
         ),
-        (final List<ChangelogVersion> list, _) => Column(
+        (final List<ChangelogVersion> list, _) => ContentWidth(child: Column(
           children: [
             _VersionRow(
               versions: list,
@@ -106,7 +106,7 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
               ),
             ),
           ],
-        ),
+        )),
       },
     );
   }

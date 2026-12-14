@@ -22,7 +22,6 @@ const _menuRowMin = 48.0;
 const _menuRowPadding = 24.0; // 12 above and below the label
 const _menuRowInset = 32.0; // 16 each side
 const _menuIconWidth = 19.0;
-const _menuLabelStyle = TextStyle(fontFamily: 'Geist', fontSize: 15.5, height: 1.5);
 
 /// iOS-style context menu for a chat bubble, like WhatsApp on iPhone: the screen blurs, the bubble lifts in place,
 /// and the actions appear right under it (or above it when there is no room). Returns the chosen action's id.
@@ -97,9 +96,9 @@ class _MessageMenuState extends State<_MessageMenu> {
 
   /// A row is at least 48 dp, and taller when its label wraps to a second line at the user's text size
   /// ("Cabangkan dari sini" at 2x). Measured with the same style and width the row gets.
-  double _rowExtent(String label, TextScaler scaler, TextDirection direction, double width) {
+  double _rowExtent(String label, TextStyle style, TextScaler scaler, TextDirection direction, double width) {
     final painter = TextPainter(
-      text: TextSpan(text: label, style: _menuLabelStyle),
+      text: TextSpan(text: label, style: style),
       textScaler: scaler,
       maxLines: 2,
       textDirection: direction,
@@ -119,8 +118,9 @@ class _MessageMenuState extends State<_MessageMenu> {
     final menuWidth = math.min(_menuWidth, screen.width - 24);
     final scaler = media.textScaler;
     final direction = Directionality.of(context);
+    final labelStyle = Theme.of(context).textTheme.bodyLarge!.copyWith(height: 1.5);
     final rowWidth = menuWidth - _menuRowInset - _menuIconWidth;
-    final rowHeights = [for (final a in widget.actions) _rowExtent(a.label, scaler, direction, rowWidth)];
+    final rowHeights = [for (final a in widget.actions) _rowExtent(a.label, labelStyle, scaler, direction, rowWidth)];
     final menuHeight = rowHeights.fold<double>(0, (sum, h) => sum + h) + (widget.actions.length - 1) * 0.5;
 
     // A long message is shown cut short, so the menu always fits on screen (on a very short screen it scrolls).
@@ -238,6 +238,7 @@ class _ActionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final color = action.destructive ? p.danger : p.text;
+    final labelStyle = Theme.of(context).textTheme.bodyLarge!.copyWith(height: 1.5, color: color);
     return InkWell(
       onTap: () {
         HapticFeedback.selectionClick();
@@ -252,7 +253,7 @@ class _ActionRow extends StatelessWidget {
               Expanded(
                 child: Text(
                   action.label,
-                  style: _menuLabelStyle.copyWith(color: color),
+                  style: labelStyle,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),

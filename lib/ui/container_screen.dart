@@ -142,7 +142,7 @@ class _ContainerScreenState extends State<ContainerScreen> {
           appBar: AppBar(title: Text(tr('Linux container'))),
           body: c == null
               ? const Center(child: BusySpinner(size: 20))
-              : ListView(
+              : ContentWidth(child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
                   children: [
                     SurfaceCard(
@@ -272,7 +272,7 @@ class _ContainerScreenState extends State<ContainerScreen> {
                       ),
                     ],
                   ],
-                ),
+                )),
         );
       },
     );
@@ -313,7 +313,7 @@ class _DistroCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 3),
-                Text(distro.blurb, style: text.bodySmall),
+                Text(tr(distro.blurb), style: text.bodySmall),
               ],
             ),
           ),

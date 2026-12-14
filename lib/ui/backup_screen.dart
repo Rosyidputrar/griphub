@@ -235,7 +235,7 @@ class _BackupScreenState extends State<BackupScreen> {
     final r = _result;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Backup & restore'))),
-      body: ListView(
+      body: ContentWidth(child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
           if (agent.remote.configured) ...[
@@ -382,7 +382,7 @@ class _BackupScreenState extends State<BackupScreen> {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 }

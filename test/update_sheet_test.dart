@@ -2,6 +2,7 @@
 // buttons. The updater itself cannot start in a test (UPDATE_REPO is a compile-time define that is empty in the
 // app's default build), so these tests set the singleton's public state directly and render the real sheet.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/agent/agent_controller.dart';
 import 'package:griphub_agent/agent/updater.dart';
@@ -43,10 +44,10 @@ void _reset() {
     ..error = null;
 }
 
-Future<void> _open(WidgetTester tester, AgentController agent) async {
+Future<void> _open(WidgetTester tester, AgentController agent, {Look look = const Look()}) async {
   await pumpLook(
     tester,
-    const Look(),
+    look,
     Scaffold(
       body: Builder(
         builder: (context) => TextButton(
@@ -98,6 +99,27 @@ void main() {
     expect(find.text('Later'), findsOneWidget);
     expect(find.text('Check for updates automatically'), findsOneWidget);
     await _close(tester);
+  });
+
+  testWidgets('at 320 dp and 1.3x skip and later stack full width and both are tappable', (tester) async {
+    _updaterIn(UpdatePhase.available);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), null));
+    await _open(tester, newAgent(), look: const Look(width: 320, textScale: 1.3));
+    final skip = find.widgetWithText(TextButton, 'Skip this version');
+    final later = find.widgetWithText(TextButton, 'Later');
+    expect(skip, findsOneWidget);
+    expect(later, findsOneWidget);
+    expect(tester.getTopLeft(later).dy, greaterThan(tester.getTopLeft(skip).dy), reason: 'stacked, not side by side');
+    expect(tester.getSize(skip).width, greaterThan(200), reason: 'each takes the whole sheet width');
+    expect(tester.widget<TextButton>(skip).onPressed, isNotNull);
+    expect(tester.widget<TextButton>(later).onPressed, isNotNull);
+    await tester.tap(skip);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('Skip this version'), findsNothing, reason: 'Skip was tapped and the sheet closed');
   });
 
   testWidgets('downloading shows progress and the background promise, with cancel and hide', (tester) async {

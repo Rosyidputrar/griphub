@@ -215,7 +215,7 @@ class _FolderPickerState extends State<FolderPicker> with WidgetsBindingObserver
           const SizedBox(width: 4),
         ],
       ),
-      body: Column(
+      body: ContentWidth(child: Column(
         children: [
           if (!phoneAvailable)
             Padding(
@@ -370,7 +370,7 @@ class _FolderPickerState extends State<FolderPicker> with WidgetsBindingObserver
               ),
             ),
         ],
-      ),
+      )),
     );
   }
 }

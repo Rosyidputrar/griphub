@@ -38,7 +38,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           appBar: AppBar(
             title: Text(tr('Models & providers')),
           ),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
             children: [
               SectionLabel(tr('Provider')),
@@ -56,16 +56,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Text('GripHub Router', style: text.titleSmall),
                           const SizedBox(height: 2),
                           Text(
-                            connected ? '${grip!.modelCount} ${tr('models available')}' : tr('Not connected'),
-                            style: text.bodySmall?.copyWith(color: p.muted),
+                            // The connection is a status, not a second widget in the row: a Pill beside the chevron
+                            // left the provider's name about 60 dp on a 320 dp phone at 1.3x.
+                            connected
+                                ? '${tr('Connected')} · ${grip!.modelCount} ${tr('models available')}'
+                                : tr('Not connected'),
+                            style: text.bodySmall?.copyWith(color: connected ? p.success : p.muted),
                           ),
                         ],
                       ),
                     ),
-                    if (connected)
-                      Pill(tr('Connected'), color: p.success, dot: true)
-                    else
-                      Icon(LucideIcons.chevronRight, size: 18, color: p.faint),
+                    Icon(LucideIcons.chevronRight, size: 18, color: p.faint),
                   ],
                 ),
               ),
@@ -88,7 +89,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: OutlinedButton(onPressed: agent.busy ? null : agent.restart, child: Text(tr('Restart agent'))),
               ),
             ],
-          ),
+          )),
         );
       },
     );

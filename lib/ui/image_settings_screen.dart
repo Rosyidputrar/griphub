@@ -123,7 +123,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
           appBar: AppBar(title: Text(tr('Pictures'))),
           body: RefreshIndicator(
             onRefresh: () => Future.wait([it.refreshSettings(), _loadUsage(refresh: true)]),
-            child: ListView(
+            child: ContentWidth(child: ListView(
               padding: EdgeInsets.fromLTRB(16, 4, 16, compact ? 24 : 40),
               children: [
                 if (s != null && !s.hasImageSettings)
@@ -351,7 +351,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                   ],
                 ),
               ],
-            ),
+            )),
           ),
         );
       },

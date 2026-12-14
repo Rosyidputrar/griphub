@@ -266,7 +266,7 @@ class _BoxScreenState extends State<BoxScreen> {
               ),
             ],
           ),
-          body: c == null
+          body: ContentWidth(child: c == null
               ? Center(
                   child: _loadError == null
                       ? const BusySpinner(size: 20)
@@ -386,7 +386,7 @@ class _BoxScreenState extends State<BoxScreen> {
                         ),
                       ),
                   ],
-                ),
+                )),
         );
       },
     );
@@ -400,6 +400,7 @@ class _BoxScreenState extends State<BoxScreen> {
       padding: const EdgeInsets.only(top: 12),
       child: SurfaceCard(
         highlight: true,
+        highlightColor: p.warning,
         padding: const EdgeInsets.all(18),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

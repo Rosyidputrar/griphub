@@ -370,7 +370,7 @@ class _ImageGenScreenState extends State<ImageGenScreen> {
       ),
       body: _loading
           ? const Center(child: BusySpinner.page())
-          : CustomScrollView(
+          : ContentWidth(child: CustomScrollView(
               slivers: [
                 SliverPadding(
                   // A sliver list, so the History grid below can be a lazy sliver of its own instead of a
@@ -588,7 +588,7 @@ class _ImageGenScreenState extends State<ImageGenScreen> {
                   ),
                 ],
               ],
-            ),
+            )),
     );
   }
 }

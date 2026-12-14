@@ -88,11 +88,16 @@ class SurfaceCard extends StatelessWidget {
     this.padding = const EdgeInsets.all(18),
     this.onTap,
     this.highlight = false,
+    this.highlightColor,
   });
   final Widget child;
   final EdgeInsets padding;
   final VoidCallback? onTap;
   final bool highlight;
+
+  /// The border colour when [highlight] is set; the text colour (a selection) unless a warning or other state says
+  /// otherwise.
+  final Color? highlightColor;
 
   @override
   Widget build(BuildContext context) {
@@ -101,7 +106,7 @@ class SurfaceCard extends StatelessWidget {
       color: p.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(Radii.xl),
-        side: highlight ? BorderSide(color: p.text, width: 1.5) : BorderSide.none,
+        side: highlight ? BorderSide(color: highlightColor ?? p.text, width: 1.5) : BorderSide.none,
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
