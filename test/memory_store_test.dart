@@ -6,6 +6,7 @@ import 'package:griphub_agent/agent/models.dart';
 
 void main() {
   late List<(String, Map<String, dynamic>)> calls;
+  Object? snapshotReply;
   late MemoryStore store;
   var notifications = 0;
 
@@ -27,7 +28,7 @@ void main() {
           'on': true,
         };
       case 'memory_snapshot':
-        return {'global': [], 'project': [], 'left': 0};
+        return snapshotReply;
     }
     return null;
   }
@@ -35,6 +36,7 @@ void main() {
   setUp(() {
     calls = [];
     notifications = 0;
+    snapshotReply = {'global': [], 'project': [], 'left': 0};
     store = MemoryStore(call: call, notify: () => notifications++);
   });
 
@@ -51,14 +53,25 @@ void main() {
     expect(store.proposals['p1']?.text, 'remember p1');
   });
 
+  test('no proposal ids means no host call', () async {
+    await store.loadDecisions({'a': ToolRun('a')..details = {'other': 1}});
+    expect(calls, isEmpty);
+  });
+
   test('a live record and a decision update the proposal map; decisions notify', () async {
     store.put(MemoryProposal({'id': 'p1', 'text': 'proposed', 'layer': 'global', 'status': 'pending'}));
     expect(store.proposals['p1']?.status, 'pending');
+    expect(notifications, 0, reason: 'put is for a live record; the record handler notifies');
     await store.decide('p1', save: true, text: 'edited');
-    expect(calls.single.$1, 'memory_decide');
-    expect(calls.single.$2, {'proposalId': 'p1', 'action': 'save', 'text': 'edited'});
+    expect(calls.last.$1, 'memory_decide');
+    expect(calls.last.$2, {'proposalId': 'p1', 'action': 'save', 'text': 'edited'});
     expect(store.proposals['p1']?.status, 'saved');
     expect(notifications, 1);
+
+    await store.decide('p1', save: false);
+    expect(calls.last.$2, {'proposalId': 'p1', 'action': 'reject'}, reason: 'text is omitted when not given');
+    expect(store.proposals['p1']?.status, 'rejected');
+    expect(notifications, 2);
   });
 
   test('list and snapshot translate the host reply', () async {
@@ -69,6 +82,8 @@ void main() {
     expect(list.entries.single.text, 'A fact');
     expect(await store.snapshot('/w/chat.jsonl'), isA<MemorySnapshotInfo>());
     expect(calls.last.$2, {'path': '/w/chat.jsonl'});
+    snapshotReply = null;
+    expect(await store.snapshot(), isNull, reason: 'an older host returns no snapshot');
   });
 
   test('add/update/remove/clear carry the layer and project, and update identifies the entry', () async {

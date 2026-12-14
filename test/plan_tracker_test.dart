@@ -41,9 +41,14 @@ void main() {
   });
   tearDown(() => root.deleteSync(recursive: true));
 
-  PlanTracker tracker(List<ChatEntry> entries, {String chat = 'chat', void Function()? notify}) => PlanTracker(
-    entries: entries,
-    tools: const {},
+  PlanTracker tracker(
+    List<ChatEntry> entries, {
+    String chat = 'chat',
+    void Function()? notify,
+    Map<String, ToolRun> tools = const {},
+  }) => PlanTracker(
+    entries: () => entries,
+    tools: () => tools,
     sessionId: () => chat,
     notify: notify ?? () {},
   );
@@ -78,6 +83,22 @@ void main() {
   test('a finished plan is not shown after the next message', () {
     final entries = <ChatEntry>[UserEntry('go'), plan(_finished), UserEntry('next task')];
     expect(tracker(entries).todo, isNull);
+  });
+
+  test('tool results and a chat switch invalidate the cache', () {
+    var chat = 'a';
+    var entries = <ChatEntry>[UserEntry('go'), plan(_unfinished, id: 'p1'), plan('garbage', id: 'bad')];
+    final tools = <String, ToolRun>{'bad': ToolRun('bad')};
+    final t = PlanTracker(entries: () => entries, tools: () => tools, sessionId: () => chat, notify: () {});
+    expect(t.todo, isNull, reason: 'the latest todo_write parsed to nothing');
+    tools['bad']!.status = ToolStatus.failed;
+    expect(t.todo?.id, 'p1', reason: 'a failed call no longer replaces the plan');
+    chat = 'b';
+    entries = <ChatEntry>[];
+    expect(t.todo, isNull, reason: 'another chat has no transcript');
+    chat = 'a';
+    entries = <ChatEntry>[UserEntry('go'), plan(_unfinished, id: 'p1'), plan('garbage', id: 'bad')];
+    expect(t.todo?.id, 'p1');
   });
 
   test('a plan saved before compaction stands in when the call is gone', () {

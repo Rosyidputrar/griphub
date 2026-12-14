@@ -15,8 +15,9 @@ class PlanTracker {
     PlanStore? store,
   }) : _store = store ?? PlanStore.instance;
 
-  final List<ChatEntry> entries;
-  final Map<String, ToolRun> tools;
+  /// Suppliers, not captured lists: a later TranscriptStore may swap the collections on a chat switch.
+  final List<ChatEntry> Function() entries;
+  final Map<String, ToolRun> Function() tools;
 
   /// The chat on screen now; a plan is kept per chat so it survives compaction.
   final String? Function() sessionId;
@@ -30,21 +31,23 @@ class PlanTracker {
   /// The agent's plan for the chat (see [currentPlan]), worked out once per change rather than on
   /// every rebuild.
   TodoState? get todo {
-    final last = entries.lastOrNull;
+    final transcript = entries();
+    final toolMap = tools();
+    final last = transcript.lastOrNull;
     final key = (
       sessionId(),
-      entries.length,
+      transcript.length,
       identityHashCode(last),
       last is AssistantEntry ? (last.streaming, last.blocks.length) : null,
-      tools.length,
-      tools.values.where((t) => t.status == ToolStatus.failed).length,
+      toolMap.length,
+      toolMap.values.where((t) => t.status == ToolStatus.failed).length,
       _dismissed.length,
     );
     if (key == _key) return _todo;
     _key = key;
     _todo = currentPlan(
-      entries,
-      tools: tools,
+      transcript,
+      tools: toolMap,
       dismissed: _dismissed,
       saved: _store.recall(sessionId()),
     );

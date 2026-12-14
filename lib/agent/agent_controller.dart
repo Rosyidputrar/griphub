@@ -12,9 +12,9 @@ import 'features.dart';
 import 'host_messages.dart';
 import 'integrations.dart';
 import 'jobs.dart';
+import 'memory_store.dart';
 import 'models.dart';
 import 'offline_prompts.dart';
-import 'memory_store.dart';
 import 'offline_queue.dart';
 import 'plan_tracker.dart';
 import 'remote_mode.dart';
@@ -390,8 +390,8 @@ class AgentController extends ChangeNotifier {
 
   /// The chat's plan: derived from the transcript, cached, with earlier plans the user dismissed.
   late final plans = PlanTracker(
-    entries: entries,
-    tools: tools,
+    entries: () => entries,
+    tools: () => tools,
     sessionId: () => sessionId,
     notify: notifyListeners,
   );
