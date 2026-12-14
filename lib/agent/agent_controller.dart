@@ -14,6 +14,7 @@ import 'integrations.dart';
 import 'jobs.dart';
 import 'models.dart';
 import 'offline_prompts.dart';
+import 'offline_queue.dart';
 import 'remote_mode.dart';
 import 'sent_attachments.dart';
 import 'subagent_notifications.dart';
@@ -490,7 +491,7 @@ class AgentController extends ChangeNotifier {
       // The server's newest automatic backup comes to this phone while the app is open (when they are on).
       if (client.isRemote) remote.startBackupPulls();
       // Messages typed while the server was out of reach, in an earlier run too, go now if the link is up.
-      offlinePrompts = OfflinePromptStore.instance.load();
+      offline.load();
       unawaited(flushOffline());
     } catch (e) {
       status = BootStatus.failed;
@@ -526,13 +527,13 @@ class AgentController extends ChangeNotifier {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return false;
     if (sendLocked) return false;
-    if (_mustWait) return _hold(trimmed);
+    if (offline.mustWait) return offline.hold(trimmed);
     try {
       _noteQueued(await client.call<Object?>('prompt', {'text': trimmed}));
       return true;
     } on AgentError catch (e) {
-      if (_neverSent(e)) return _hold(trimmed);
-      _addNotice(_droppedWhileSending(e) ? _maybeArrived : e.message, error: true);
+      if (offline.neverSent(e)) return offline.hold(trimmed);
+      _addNotice(offline.droppedWhileSending(e) ? OfflineQueue.maybeArrived : e.message, error: true);
       return false;
     }
   }
@@ -540,101 +541,34 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Messages typed while the server was out of reach
 
+  /// The waiting-message queue: order, per-chat filtering, refusal state and persistence.
+  late final offline = OfflineQueue(
+    transport: AgentClientOfflineTransport(client),
+    sessionId: () => sessionId,
+    notify: notifyListeners,
+    queueAttachments: queueSentAttachments,
+    noteQueued: _rememberQueued,
+    retractAttachments: retractSentAttachments,
+  );
+
   /// Waiting for the server link, oldest first, every chat's (see [offlineForCurrent]).
-  List<OfflinePrompt> offlinePrompts = [];
+  List<OfflinePrompt> get offlinePrompts => offline.prompts;
+
+  /// Tests and goldens seed the queue directly; the app only adds through hold()/load().
+  @visibleForTesting
+  set offlinePrompts(List<OfflinePrompt> prompts) => offline.replaceAll(prompts);
 
   /// The open chat's waiting messages (and any kept before chats were known).
-  List<OfflinePrompt> get offlineForCurrent =>
-      [for (final p in offlinePrompts) if (p.session == null || p.session == sessionId) p];
+  List<OfflinePrompt> get offlineForCurrent => offline.forCurrent;
 
-  int _offlineIds = 0;
-  bool _flushing = false;
+  /// Sends the open chat's waiting messages in order, once the server is reachable.
+  Future<void> flushOffline() => offline.flush();
 
-  bool get _linkDown => client.isRemote && !client.connection.value.connected;
-
-  /// A new message waits too while the server is away, and while this chat already has messages waiting: it must not
-  /// overtake them (one the host refused waits for the user, and so does everything typed after it).
-  bool get _mustWait => client.isRemote && (_linkDown || offlineForCurrent.isNotEmpty);
-
-  /// The message surely never reached the host: refused before sending, or not written to the link. Safe to keep and
-  /// send again.
-  bool _neverSent(AgentError e) => client.isRemote && (e.code == 'offline' || e.code == 'not_sent');
-
-  /// The link dropped while the message was on its way: the host may have it and be working on it. Sending it again
-  /// by itself could run the task twice, so the user decides once the chat is back.
-  bool _droppedWhileSending(AgentError e) => client.isRemote && e.code == 'connection_lost';
-
-  static const _maybeArrived =
-      'The connection dropped while the message was being sent. Once it is back, check whether it arrived before '
-      'sending it again.';
-
-  bool _hold(String text, {List<Map<String, String>> images = const [], List<SentAttachment> attachments = const []}) {
-    offlinePrompts = [
-      ...offlinePrompts,
-      OfflinePrompt(
-        id: 'off-${clock().microsecondsSinceEpoch}-${_offlineIds++}',
-        text: text,
-        images: images,
-        attachments: attachments,
-        session: sessionId,
-      ),
-    ];
-    OfflinePromptStore.instance.save(offlinePrompts);
-    notifyListeners();
-    return true;
-  }
-
-  /// Sends the open chat's waiting messages in order, once the server is reachable. The link dropping again leaves
-  /// the rest waiting; a message the host refuses (budget, no model) stops there, marked with why, so nothing typed
-  /// after it overtakes it.
-  Future<void> flushOffline() async {
-    if (_flushing || _linkDown || offlineForCurrent.isEmpty) return;
-    _flushing = true;
-    try {
-      for (final p in offlineForCurrent) {
-        if (p.error != null) break;
-        queueSentAttachments(p.attachments);
-        try {
-          final r = await client.call<Object?>('prompt', {
-            'text': p.text,
-            if (p.images.isNotEmpty) 'images': p.images,
-          });
-          _noteQueued(r, p.attachments);
-          offlinePrompts = [for (final o in offlinePrompts) if (o.id != p.id) o];
-        } on AgentError catch (e) {
-          retractSentAttachments(p.attachments);
-          // Never sent: it waits for the next time the link is back. Anything else waits for the user: refused by the
-          // host, or lost on the way (it may have arrived, and sending it again could run it twice).
-          if (!_neverSent(e)) p.error = _droppedWhileSending(e) ? _maybeArrived : e.message;
-          break;
-        } finally {
-          OfflinePromptStore.instance.save(offlinePrompts);
-          notifyListeners();
-        }
-      }
-    } finally {
-      _flushing = false;
-    }
-  }
-
-  /// Tries a refused waiting message again (after topping up, choosing a model, ...).
-  Future<void> retryOffline(String id) async {
-    for (final p in offlinePrompts) {
-      if (p.id == id) p.error = null;
-    }
-    notifyListeners();
-    await flushOffline();
-  }
+  /// Tries a refused waiting message again.
+  Future<void> retryOffline(String id) => offline.retry(id);
 
   /// Drops a waiting message; returns it, so its text can go back to the composer.
-  OfflinePrompt? dropOffline(String id) {
-    final p = offlinePrompts.where((o) => o.id == id).firstOrNull;
-    if (p == null) return null;
-    offlinePrompts = [for (final o in offlinePrompts) if (o.id != id) o];
-    OfflinePromptStore.instance.save(offlinePrompts);
-    notifyListeners();
-    return p;
-  }
+  OfflinePrompt? dropOffline(String id) => offline.drop(id);
 
   Future<void> abort() => client.call('abort');
 
@@ -1045,7 +979,7 @@ class AgentController extends ChangeNotifier {
     // Another chat is on screen while this one works: nothing is sent from it, whatever asked (Fitur 8).
     if (sendLocked) return false;
     final body = trimmed.isEmpty ? 'See the attached image.' : trimmed;
-    if (_mustWait) return _hold(body, images: images, attachments: attachments);
+    if (offline.mustWait) return offline.hold(body, images: images, attachments: attachments);
     queueSentAttachments(attachments);
     try {
       var r = await client.call<Object?>('prompt', {
@@ -1064,8 +998,8 @@ class AgentController extends ChangeNotifier {
       return true;
     } on AgentError catch (e) {
       retractSentAttachments(attachments);
-      if (_neverSent(e)) return _hold(body, images: images, attachments: attachments);
-      _addNotice(_droppedWhileSending(e) ? _maybeArrived : e.message, error: true);
+      if (offline.neverSent(e)) return offline.hold(body, images: images, attachments: attachments);
+      _addNotice(offline.droppedWhileSending(e) ? OfflineQueue.maybeArrived : e.message, error: true);
       return false;
     }
   }
@@ -1082,6 +1016,10 @@ class AgentController extends ChangeNotifier {
 
   void _noteQueued(Object? result, [List<SentAttachment> attachments = const []]) {
     final id = result is Map ? result['queued'] as String? : null;
+    _rememberQueued(id, attachments);
+  }
+
+  void _rememberQueued(String? id, List<SentAttachment> attachments) {
     if (id != null && attachments.isNotEmpty) _queuedAttachments[id] = attachments;
   }
 
