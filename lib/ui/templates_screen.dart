@@ -114,7 +114,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> with BusyActions {
         title: Text(tr('Prompt templates')),
         actions: [IconButton(tooltip: tr('New template'), onPressed: _edit, icon: const Icon(LucideIcons.plus))],
       ),
-      body: RefreshIndicator(
+      body: ContentWidth(child: RefreshIndicator(
         onRefresh: _load,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
@@ -247,6 +247,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> with BusyActions {
               ],
           ],
         ),
+      ),
       ),
     );
   }

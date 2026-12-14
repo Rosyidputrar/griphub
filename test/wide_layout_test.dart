@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/ui/backup_screen.dart';
 import 'package:griphub_agent/ui/files_screen.dart';
 import 'package:griphub_agent/ui/git_screen.dart';
+import 'package:griphub_agent/ui/kit.dart';
 import 'package:griphub_agent/ui/network_screen.dart';
 import 'package:griphub_agent/ui/sync_screen.dart';
 
@@ -32,11 +33,9 @@ void main() {
   void expectBodyWidth(WidgetTester tester, String screen, {Finder? list}) {
     collectLayoutErrors(tester, screen);
     expect(layoutErrors, isEmpty, reason: '$screen overflowed at 800 dp: ${layoutErrors.join('\n')}');
-    expect(
-      tester.getSize(list ?? find.byType(ListView).first).width,
-      closeTo(720, 1),
-      reason: '$screen body should be 720 wide on an 800 dp screen',
-    );
+    final rect = tester.getRect(list ?? find.byType(ListView).first);
+    expect(rect.width, closeTo(720, 1), reason: '$screen body should be 720 wide on an 800 dp screen');
+    expect(rect.left, closeTo(40, 1), reason: '$screen body should be centred (40 dp inset)');
   }
 
   testWidgets('files keeps its list at 720', (tester) async {
@@ -70,6 +69,21 @@ void main() {
     await settle(tester);
     expectBodyWidth(tester, 'git');
     expect(find.text('Commit'), findsOneWidget, reason: 'the bottom bar is still shown');
+    final commit = tester.getRect(find.byType(PrimaryButton));
+    expect(commit.left, closeTo(56, 1), reason: 'the commit bar shares the 720 column');
+    expect(commit.right, closeTo(744, 1));
+  });
+
+  testWidgets('crossing the 720 breakpoint keeps the list position', (tester) async {
+    FakeHost();
+    await pumpLook(tester, wide, NetworkScreen(agent: newAgent()), height: 900);
+    await settle(tester);
+    final scrollable = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    scrollable.position.jumpTo(300);
+    await tester.pump();
+    tester.view.physicalSize = const Size(700 * 2, 900 * 2);
+    await tester.pump();
+    expect(scrollable.position.pixels, closeTo(300, 0.5), reason: 'ContentWidth keeps the same child/widget across 720');
   });
 
   testWidgets('network keeps its list at 720', (tester) async {

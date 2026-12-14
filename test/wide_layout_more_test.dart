@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/agent/integrations.dart';
+import 'package:griphub_agent/ui/backup_screen.dart';
 import 'package:griphub_agent/ui/box_screen.dart';
 import 'package:griphub_agent/ui/changelog_screen.dart';
 import 'package:griphub_agent/ui/companion_screen.dart';
@@ -31,7 +32,9 @@ Future<void> settle(WidgetTester tester, [int n = 10]) async {
 
 /// The wide body's column: 720 dp, with the phone's own width untouched (<720).
 void expectWideWidth(WidgetTester tester, Finder body) {
-  expect(tester.getSize(body).width, closeTo(720, 1));
+  final rect = tester.getRect(body);
+  expect(rect.width, closeTo(720, 1));
+  expect(rect.left, closeTo(40, 1), reason: 'the 720 column is centred with a 40 dp inset');
 }
 
 void main() {
@@ -176,6 +179,33 @@ void main() {
     await settle(tester);
     collectLayoutErrors(tester, 'server wide');
     expectWideWidth(tester, find.byType(ListView).first);
+    expect(layoutErrors, isEmpty);
+  });
+
+  testWidgets('auto backup actions wrap instead of overflowing at 360 dp / 1.3x', (tester) async {
+    final host = FakeHost();
+    host.answers['auto_backup_status'] = (_) => {
+      'enabled': true,
+      'backups': [
+        {'at': 1700000000000, 'size': 2048},
+      ],
+      'dir': '/storage/GripHub/auto',
+    };
+    await pumpLook(tester, const Look(width: 360, textScale: 1.3), BackupScreen(agent: newAgent()), height: 1200);
+    await settle(tester);
+    collectLayoutErrors(tester, 'auto backup narrow');
+    expect(find.text('Back up now'), findsOneWidget);
+    expect(find.text('Recovery code'), findsOneWidget);
+    expect(layoutErrors, isEmpty);
+  });
+
+  testWidgets('image generation chips ellipsize rather than overflow at 411 dp / 2x', (tester) async {
+    final host = FakeHost();
+    host.answers['custom_providers'] = (_) => <Object>[];
+    await pumpLook(tester, const Look(width: 411, textScale: 2.0), ImageGenScreen(agent: newAgent()), height: 1600);
+    await settle(tester);
+    collectLayoutErrors(tester, 'image chips 2x');
+    expect(find.text('gemini-3.1-flash-image'), findsOneWidget);
     expect(layoutErrors, isEmpty);
   });
 

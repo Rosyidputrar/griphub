@@ -56,7 +56,7 @@ class _SummarizedTurnsScreenState extends State<SummarizedTurnsScreen> {
                 ),
             ],
           ),
-          body: switch (snap) {
+          body: ContentWidth(child: switch (snap) {
             AsyncSnapshot(hasError: true) => Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -113,7 +113,7 @@ class _SummarizedTurnsScreenState extends State<SummarizedTurnsScreen> {
                 );
               },
             ),
-          },
+          }),
         );
       },
     );

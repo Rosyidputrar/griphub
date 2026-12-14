@@ -648,13 +648,17 @@ class _OptionChip extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontFamily: mono,
-                      fontSize: 13,
-                      color: selected ? p.onAccent : p.text,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: mono,
+                        fontSize: 13,
+                        color: selected ? p.onAccent : p.text,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                      ),
                     ),
                   ),
                 ],

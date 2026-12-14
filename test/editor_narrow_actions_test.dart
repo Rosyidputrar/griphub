@@ -78,9 +78,48 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('at 320 dp and 1x the find bar gives the field a row of its own', (tester) async {
+    await open(tester, width: 320, textScale: 1);
+    await openMenu(tester);
+    await tester.tap(find.text('Find'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.getSize(find.byType(TextField).last).width, greaterThan(150));
+    final close = tester.getSemantics(find.byTooltip('Close')).rect;
+    expect(close.width, greaterThanOrEqualTo(48));
+    expect(close.height, greaterThanOrEqualTo(48));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('at 390 dp and 1.15x the back button plus icons no longer squeeze the title', (tester) async {
+    await open(tester, width: 390, textScale: 1.15);
+    expect(find.byTooltip('Undo'), findsNothing);
+    expect(find.byTooltip('Save'), findsOneWidget);
+    expect(tester.getSize(find.text('main.dart')).width, greaterThan(100));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('at 390 dp and 1.3x the text size alone collapses the actions and keeps the title readable', (tester) async {
+    await open(tester, width: 390, textScale: 1.3);
+    expect(find.byTooltip('Undo'), findsNothing);
+    expect(find.byTooltip('Find'), findsNothing);
+    expect(find.byTooltip('Save'), findsOneWidget);
+    expect(tester.getSize(find.text('main.dart')).width, greaterThan(100));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('at 379 dp and 1x the actions collapse rather than squeezing the title', (tester) async {
+    await open(tester, width: 379, textScale: 1);
+    expect(find.byTooltip('Undo'), findsNothing);
+    expect(find.byTooltip('Save'), findsOneWidget);
+    expect(tester.getSize(find.text('main.dart')).width, greaterThan(100));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('at 320 dp and 1.3x only Save and the menu remain, and Find still opens the find bar', (tester) async {
     await open(tester, width: 320, textScale: 1.3);
     expect(find.text('main.dart'), findsOneWidget);
+    expect(tester.getSize(find.text('main.dart')).width, greaterThan(100), reason: 'the name is readable, not clipped');
     expect(find.byTooltip('Undo'), findsNothing);
     expect(find.byTooltip('Redo'), findsNothing);
     expect(find.byTooltip('Find'), findsNothing);
@@ -96,6 +135,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byTooltip('Close'), findsOneWidget, reason: 'the find bar is open');
+    final close = tester.getSemantics(find.byTooltip('Close')).rect;
+    expect(close.width, greaterThanOrEqualTo(48), reason: 'the compact bar keeps a 48 dp tap target');
+    expect(close.height, greaterThanOrEqualTo(48));
+    expect(tester.getSize(find.byType(TextField).last).width, greaterThan(60), reason: 'the field has room');
+    expect(find.bySemanticsLabel('Match case'), findsOneWidget);
+    expect(find.bySemanticsLabel('Regular expression'), findsOneWidget);
+    expect(find.text('0/0'), findsNothing, reason: 'the counter gives its 44 dp to the field at 320/1.3');
     expect(tester.takeException(), isNull);
   });
 }

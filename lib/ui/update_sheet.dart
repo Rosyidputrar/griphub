@@ -106,12 +106,12 @@ class _UpdateSheet extends StatelessWidget {
             (updater.phase == UpdatePhase.available ||
                 (updater.phase != UpdatePhase.upToDate && d.version == release?.version));
 
-        return Padding(
+        // A shrink-wrapped list: the sheet is as tall as its content normally, and scrolls at 2x text instead of
+        // overflowing the screen (the auto-check switch is then reachable by scrolling).
+        return ListView(
+          shrinkWrap: true,
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+          children: [
               Row(
                 children: [
                   IconTile(
@@ -213,8 +213,7 @@ class _UpdateSheet extends StatelessWidget {
                   title: Text(tr('Check for updates automatically'), style: text.bodyMedium),
                 ),
               ],
-            ],
-          ),
+          ],
         );
       },
     );
@@ -238,7 +237,7 @@ class _UpdateSheet extends StatelessWidget {
         final later = TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Later')));
         // Half a 320 dp sheet each wraps "Skip this version"; stacked, both read in one line.
         final stacked =
-            MediaQuery.sizeOf(context).width < 360 || MediaQuery.textScalerOf(context).scale(1) > 1.2;
+            MediaQuery.sizeOf(context).width <= 360 || MediaQuery.textScalerOf(context).scale(1) >= 1.2;
         return [
           PrimaryButton(label: tr('Update now'), icon: LucideIcons.download, onPressed: updater.startDownload),
           const SizedBox(height: 8),

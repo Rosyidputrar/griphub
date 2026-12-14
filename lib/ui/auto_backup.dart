@@ -382,7 +382,9 @@ class _PhoneBackupCardState extends State<PhoneBackupCard> with BusyActions {
           ],
           if (enabled) ...[
             const SizedBox(height: 10),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 OutlinedButton.icon(
                   onPressed: busy()
@@ -396,7 +398,6 @@ class _PhoneBackupCardState extends State<PhoneBackupCard> with BusyActions {
                   icon: busy('now') ? const BusySpinner() : const Icon(LucideIcons.refreshCw, size: 16),
                   label: Text(tr('Back up now')),
                 ),
-                const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: busy()
                       ? null

@@ -284,7 +284,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
       floatingActionButton: d == null
           ? null
           : FloatingActionButton.small(onPressed: _saving ? null : _add, tooltip: tr('Add to memory'), child: const Icon(LucideIcons.plus)),
-      body: _error != null
+      body: ContentWidth(child: _error != null
           ? ErrorNotice(error: _error, onRetry: _load, center: true)
           : d == null
           ? const Center(child: BusySpinner.page())
@@ -330,6 +330,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
                   SettingsGroup(children: [for (final e in d.entries) _EntryRow(entry: e, onEdit: () => _edit(e), onDelete: () => _run(() => agent.memoryRemove(layer, e.id, project: widget.project)))]),
               ],
             ),
+      ),
     );
   }
 }
@@ -407,7 +408,7 @@ class _MemorySnapshotScreenState extends State<MemorySnapshotScreen> {
     final text = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(title: Text(tr('What the agent remembered'))),
-      body: FutureBuilder<MemorySnapshotInfo?>(
+      body: ContentWidth(child: FutureBuilder<MemorySnapshotInfo?>(
         future: _snapshot,
         builder: (context, snap) {
           if (snap.hasError) return ErrorNotice(error: snap.error, center: true);
@@ -444,6 +445,7 @@ class _MemorySnapshotScreenState extends State<MemorySnapshotScreen> {
             ],
           );
         },
+      ),
       ),
     );
   }

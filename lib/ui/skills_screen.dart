@@ -165,10 +165,8 @@ builder: (context, scroll) => ListView(
     final p = context.palette;
     final text = Theme.of(context).textTheme;
     final searching = results != null;
-    return Scaffold(
-      appBar: widget.embedded ? null : AppBar(title: Text(tr('Skills'))),
-      body: ListView(
-        padding: widget.embedded
+    final list = ListView(
+      padding: widget.embedded
             ? EdgeInsets.fromLTRB(20, MediaQuery.paddingOf(context).top + 12, 20, 130)
             : const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
@@ -300,7 +298,10 @@ builder: (context, scroll) => ListView(
             ),
           ],
         ],
-      ),
+      );
+    return Scaffold(
+      appBar: widget.embedded ? null : AppBar(title: Text(tr('Skills'))),
+      body: widget.embedded ? list : ContentWidth(child: list),
     );
   }
 }

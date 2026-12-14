@@ -110,7 +110,7 @@ class _McpScreenState extends State<McpScreen> with BusyActions {
               IconButton(tooltip: tr('Add server'), onPressed: () => _edit(), icon: const Icon(LucideIcons.plus)),
             ],
           ),
-          body: RefreshIndicator(
+          body: ContentWidth(child: RefreshIndicator(
             onRefresh: () => f.refreshMcp().catchError((Object e) => _error(e)),
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
@@ -185,6 +185,7 @@ class _McpScreenState extends State<McpScreen> with BusyActions {
                   ],
               ],
             ),
+          ),
           ),
         );
       },

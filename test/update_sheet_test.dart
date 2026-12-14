@@ -111,8 +111,11 @@ void main() {
     final later = find.widgetWithText(TextButton, 'Later');
     expect(skip, findsOneWidget);
     expect(later, findsOneWidget);
-    expect(tester.getTopLeft(later).dy, greaterThan(tester.getTopLeft(skip).dy), reason: 'stacked, not side by side');
-    expect(tester.getSize(skip).width, greaterThan(200), reason: 'each takes the whole sheet width');
+    final skipRect = tester.getRect(skip);
+    final laterRect = tester.getRect(later);
+    expect(laterRect.top, greaterThanOrEqualTo(skipRect.bottom), reason: 'stacked, not side by side');
+    expect(laterRect.left, closeTo(skipRect.left, 1), reason: 'the same column');
+    expect(skipRect.width, greaterThan(200), reason: 'each takes the whole sheet width');
     expect(tester.widget<TextButton>(skip).onPressed, isNotNull);
     expect(tester.widget<TextButton>(later).onPressed, isNotNull);
     await tester.tap(skip);
@@ -120,6 +123,70 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(find.text('Skip this version'), findsNothing, reason: 'Skip was tapped and the sheet closed');
+  });
+
+  testWidgets('at 390 dp and 1.3x the text-size rule alone stacks skip and later', (tester) async {
+    _updaterIn(UpdatePhase.available);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), null));
+    await _open(tester, newAgent(), look: const Look(width: 390, textScale: 1.3));
+    final skip = find.widgetWithText(TextButton, 'Skip this version');
+    final later = find.widgetWithText(TextButton, 'Later');
+    expect(tester.getRect(later).top, greaterThanOrEqualTo(tester.getRect(skip).bottom), reason: 'stacked at 1.3x');
+    await tester.tap(later);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('Later'), findsNothing, reason: 'Later closed the sheet');
+  });
+
+  testWidgets('at 361 dp and 1.15x skip and later stay side by side', (tester) async {
+    _updaterIn(UpdatePhase.available);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), null));
+    await _open(tester, newAgent(), look: const Look(width: 361, textScale: 1.15));
+    final skip = find.widgetWithText(TextButton, 'Skip this version');
+    final later = find.widgetWithText(TextButton, 'Later');
+    final skipRect = tester.getRect(skip);
+    final laterRect = tester.getRect(later);
+    expect(laterRect.top, closeTo(skipRect.top, 1), reason: 'one row at 1.15x');
+    expect(laterRect.left, greaterThanOrEqualTo(skipRect.right), reason: 'side by side, sharing the middle edge');
+    expect(laterRect.right, closeTo(361 - 20, 1), reason: 'the second button ends at the sheet edge');
+    await tester.tap(later);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  });
+
+  testWidgets('at 320 dp and 2x the sheet scrolls; the auto-check switch is reachable', (tester) async {
+    _updaterIn(UpdatePhase.available);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), null));
+    await _open(tester, newAgent(), look: const Look(width: 320, textScale: 2.0));
+    collectLayoutErrors(tester, 'update sheet 2x');
+    expect(layoutErrors, isEmpty, reason: 'the sheet scrolls instead of overflowing');
+    await tester.scrollUntilVisible(
+      find.text('Check for updates automatically'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Check for updates automatically'), findsOneWidget);
+    await _close(tester);
+  });
+
+  testWidgets('at exactly 360 dp and 1.2x the boundary stacks', (tester) async {
+    _updaterIn(UpdatePhase.available);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('griphub/updater'), null));
+    await _open(tester, newAgent(), look: const Look(width: 360, textScale: 1.2));
+    final skip = find.widgetWithText(TextButton, 'Skip this version');
+    final later = find.widgetWithText(TextButton, 'Later');
+    expect(tester.getRect(later).top, greaterThanOrEqualTo(tester.getRect(skip).bottom), reason: 'stacked at the boundary');
+    await _close(tester);
   });
 
   testWidgets('downloading shows progress and the background promise, with cancel and hide', (tester) async {

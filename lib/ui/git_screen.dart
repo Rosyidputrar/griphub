@@ -415,94 +415,107 @@ builder: (context, scroll) => _IssueSheet(
     final untracked = s.files.where((f) => f.untracked).toList();
     final canCommit = _message.text.trim().isNotEmpty && (staged.isNotEmpty || (_commitAll && s.files.isNotEmpty));
 
-    return Column(
-      children: [
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: _refresh,
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              children: [
-                if (s.files.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 40),
+    return LayoutBuilder(
+      builder: (context, box) {
+        // On a short screen (568 dp at 1.3x, landscape) the commit form is taller than the space left under the list.
+        // It gets at most half the body and scrolls inside that, so the Commit button is never clipped off-screen.
+        final maxBar = box.maxHeight.isFinite ? box.maxHeight * 0.5 : double.infinity;
+        return Column(
+          children: [
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _refresh,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  children: [
+                    if (s.files.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 40),
+                        child: Column(
+                          children: [
+                            Icon(LucideIcons.circleCheck, size: 36, color: p.success),
+                            const SizedBox(height: 12),
+                            Text(tr('Working tree clean'), style: text.titleMedium),
+                            const SizedBox(height: 4),
+                            Text(tr('No changes to commit'), style: text.bodySmall),
+                          ],
+                        ),
+                      ),
+                    if (staged.isNotEmpty)
+                      _section(
+                        context,
+                        tr('Staged'),
+                        staged,
+                        _Section.staged,
+                        action: (tr('Unstage all'), () => _apply(() => _f.gitUnstage(null))),
+                      ),
+                    if (unstaged.isNotEmpty)
+                      _section(
+                        context,
+                        tr('Unstaged'),
+                        unstaged,
+                        _Section.unstaged,
+                        action: (tr('Stage all'), () => _apply(() => _f.gitStage(null))),
+                      ),
+                    if (untracked.isNotEmpty)
+                      _section(
+                        context,
+                        tr('Untracked'),
+                        untracked,
+                        _Section.untracked,
+                        action: (tr('Stage all'), () => _apply(() => _f.gitStage(untracked.map((f) => f.path).toList()))),
+                      ),
+                    if (s.files.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Text(tr('Long-press a file to discard its changes.'), style: text.bodySmall),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxBar),
+              child: SingleChildScrollView(
+                child: Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: p.bg,
+                    border: Border(top: BorderSide(color: p.border)),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: SafeArea(
+                    top: false,
                     child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Icon(LucideIcons.circleCheck, size: 36, color: p.success),
-                        const SizedBox(height: 12),
-                        Text(tr('Working tree clean'), style: text.titleMedium),
-                        const SizedBox(height: 4),
-                        Text(tr('No changes to commit'), style: text.bodySmall),
+                        TextField(
+                          controller: _message,
+                          minLines: 1,
+                          maxLines: 4,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: InputDecoration(hintText: tr('Commit message')),
+                        ),
+                        const SizedBox(height: 6),
+                        _commitOptions(context),
+                        const SizedBox(height: 6),
+                        PrimaryButton(
+                          label: tr('Commit'),
+                          icon: LucideIcons.gitCommitHorizontal,
+                          busy: _committing,
+                          onPressed: canCommit ? _commit : null,
+                        ),
                       ],
                     ),
                   ),
-                if (staged.isNotEmpty)
-                  _section(
-                    context,
-                    tr('Staged'),
-                    staged,
-                    _Section.staged,
-                    action: (tr('Unstage all'), () => _apply(() => _f.gitUnstage(null))),
-                  ),
-                if (unstaged.isNotEmpty)
-                  _section(
-                    context,
-                    tr('Unstaged'),
-                    unstaged,
-                    _Section.unstaged,
-                    action: (tr('Stage all'), () => _apply(() => _f.gitStage(null))),
-                  ),
-                if (untracked.isNotEmpty)
-                  _section(
-                    context,
-                    tr('Untracked'),
-                    untracked,
-                    _Section.untracked,
-                    action: (tr('Stage all'), () => _apply(() => _f.gitStage(untracked.map((f) => f.path).toList()))),
-                  ),
-                if (s.files.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(tr('Long-press a file to discard its changes.'), style: text.bodySmall),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Container(
-          decoration: BoxDecoration(
-            color: p.bg,
-            border: Border(top: BorderSide(color: p.border)),
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: _message,
-                  minLines: 1,
-                  maxLines: 4,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: InputDecoration(hintText: tr('Commit message')),
                 ),
-                const SizedBox(height: 6),
-                _commitOptions(context),
-                const SizedBox(height: 6),
-                PrimaryButton(
-                  label: tr('Commit'),
-                  icon: LucideIcons.gitCommitHorizontal,
-                  busy: _committing,
-                  onPressed: canCommit ? _commit : null,
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 

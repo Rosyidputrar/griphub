@@ -174,7 +174,7 @@ class _GripHubScreenState extends State<GripHubScreen> {
             ),
         ],
       ),
-      body: _loading
+      body: ContentWidth(child: _loading
           ? const Center(child: BusySpinner.page())
           : ListView(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
@@ -288,6 +288,7 @@ class _GripHubScreenState extends State<GripHubScreen> {
                 ],
               ],
             ),
+      ),
     );
   }
 }

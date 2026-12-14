@@ -125,7 +125,7 @@ class _SmartRouterSettingsScreenState extends State<SmartRouterSettingsScreen> {
         final models = agent.models.where((m) => m.provider == 'griphub').toList();
         return Scaffold(
           appBar: AppBar(title: Text(tr('Smart router'))),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
             children: [
               SettingsGroup(
@@ -181,6 +181,7 @@ class _SmartRouterSettingsScreenState extends State<SmartRouterSettingsScreen> {
                 ),
             ],
           ),
+          ),
         );
       },
     );
@@ -221,7 +222,7 @@ class _RoutingLogScreenState extends State<RoutingLogScreen> {
     final log = _log;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Smart router decisions'))),
-      body: _error != null
+      body: ContentWidth(child: _error != null
           ? ErrorNotice(error: _error, onRetry: _load, center: true)
           : log == null
           ? const Center(child: BusySpinner.page())
@@ -242,6 +243,7 @@ class _RoutingLogScreenState extends State<RoutingLogScreen> {
                 SettingsGroup(children: [for (final d in log.reversed) RoutingDecisionRow(decision: d)]),
               ],
             ),
+      ),
     );
   }
 }

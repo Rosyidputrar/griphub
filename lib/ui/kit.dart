@@ -825,9 +825,12 @@ class ContentWidth extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) => box.maxWidth.isFinite && box.maxWidth > max
-        ? Padding(padding: EdgeInsets.symmetric(horizontal: (box.maxWidth - max) / 2), child: child)
-        : child,
+    builder: (context, box) {
+      // Always a Padding: switching between the child and a wrapper at 720 would recreate the scrollable and lose
+      // its position on a rotate/fold.
+      final inset = box.maxWidth.isFinite && box.maxWidth > max ? (box.maxWidth - max) / 2 : 0.0;
+      return Padding(padding: EdgeInsets.symmetric(horizontal: inset), child: child);
+    },
   );
 }
 

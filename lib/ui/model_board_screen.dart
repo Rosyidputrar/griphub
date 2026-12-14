@@ -163,7 +163,7 @@ class _ModelBoardScreenState extends State<ModelBoardScreen> {
     final p = context.palette;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Model status'))),
-      body: Column(
+      body: ContentWidth(child: Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -182,6 +182,7 @@ class _ModelBoardScreenState extends State<ModelBoardScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

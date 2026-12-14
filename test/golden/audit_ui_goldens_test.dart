@@ -44,7 +44,7 @@ void main() {
   group('Git main', () {
     Map<String, dynamic> status() => {
       'repo': true,
-      'root': '/home/rosdi/site',
+      'root': '/workspace/site',
       'branch': 'main',
       'upstream': 'origin/main',
       'ahead': 2,
@@ -62,7 +62,7 @@ void main() {
         final host = FakeHost();
         host.answers['git_status'] = (_) => status();
         host.answers['git_log'] = (_) => const [];
-        final agent = newAgent()..cwd = '/home/rosdi/site';
+        final agent = newAgent()..cwd = '/workspace/site';
         await pumpLook(tester, look, GitScreen(agent: agent));
         await settle(tester);
         collectLayoutErrors(tester, 'git ${look.name}');
@@ -86,7 +86,7 @@ void main() {
   });
 
   group('Models & providers', () {
-    for (final look in const [Look(), Look(language: 'id', width: 320, textScale: 1.3)]) {
+    for (final look in const [Look(), Look(dark: true, language: 'id'), Look(language: 'id', width: 320, textScale: 1.3)]) {
       testWidgets('golden: models & providers ${look.name}', (tester) async {
         final host = FakeHost();
         host.answers['providers'] = (_) => [
@@ -97,8 +97,8 @@ void main() {
           ..info = {
             'version': '0.62.1',
             'node': 'v22.11.0',
-            'workspace': '/home/rosdi/ws',
-            'agentDir': '/home/rosdi/.griphub',
+            'workspace': '/workspace/ws',
+            'agentDir': '/workspace/.griphub',
           };
         await pumpLook(tester, look, SettingsScreen(agent: agent));
         await settle(tester);
@@ -152,7 +152,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 50));
         }
         expect(find.text(tr('Copy')), findsOneWidget, reason: 'the menu is out');
-        // The route's 240 ms fade/scale, frame by frame (pumpAndSettle would also wait for the blur).
+        // The route's 240 ms fade/scale, frame by frame, after the menu is out.
         await frames(tester);
         collectLayoutErrors(tester, 'message menu ${look.name}');
         // The overlay, not the Scaffold: the menu is pushed on top of it.
@@ -204,7 +204,12 @@ void main() {
 
   group('Editor', () {
     late Directory dir;
-    setUp(() => dir = Directory.systemTemp.createTempSync('audit-golden-editor-'));
+    setUp(() {
+      // A fixed folder, so the path in the app bar (and therefore the golden) does not depend on the host's temp dir.
+      dir = Directory('/tmp/griphub-golden-editor');
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+      dir.createSync(recursive: true);
+    });
     tearDown(() {
       try {
         dir.deleteSync(recursive: true);
@@ -218,7 +223,7 @@ void main() {
       await pumpLook(
         tester,
         const Look(language: 'id', width: 320, textScale: 1.3),
-        EditorScreen(agent: newAgent(), path: file.path),
+        EditorScreen(agent: newAgent()..cwd = dir.path, path: file.path),
       );
       await settle(tester, 12);
       collectLayoutErrors(tester, 'editor narrow');

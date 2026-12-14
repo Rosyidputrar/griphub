@@ -120,7 +120,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
     return Scaffold(
       appBar: AppBar(title: Text(tr('Search'))),
-      body: Column(
+      body: ContentWidth(child: Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -236,6 +236,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   ),
           ),
         ],
+      ),
       ),
     );
   }

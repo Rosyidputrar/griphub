@@ -57,7 +57,7 @@ class _VerifySettingsScreenState extends State<VerifySettingsScreen> {
         final rounds = s?.verifyRounds ?? 3;
         return Scaffold(
           appBar: AppBar(title: Text(tr('Self-verification'))),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
             children: [
               SettingsGroup(
@@ -126,6 +126,7 @@ class _VerifySettingsScreenState extends State<VerifySettingsScreen> {
                 ],
               ),
             ],
+          ),
           ),
         );
       },

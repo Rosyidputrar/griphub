@@ -18,7 +18,7 @@ void main() {
   setUpAll(loadAppFonts);
   setUp(() => layoutErrors.clear());
 
-  Future<FakeHost> pumpGit(WidgetTester tester, Look look) async {
+  Future<FakeHost> pumpGit(WidgetTester tester, Look look, {double height = 900}) async {
     final host = FakeHost();
     host.answers['git_status'] = (_) => {
       'repo': true,
@@ -42,7 +42,7 @@ void main() {
         tester,
         look,
         GitScreen(agent: newAgent()..cwd = '/tmp/griphub-git-layout'),
-        height: 900,
+        height: height,
       );
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
@@ -128,6 +128,23 @@ void main() {
     },
   );
 
+  for (final (look, height) in const [
+    (Look(width: 320, textScale: 1.3), 568.0),
+    (Look(width: 320, textScale: 2.0), 568.0),
+    (Look(width: 844), 390.0),
+  ]) {
+    testWidgets(
+      'the commit form scrolls instead of clipping on ${look.name} at ${height.toInt()} dp high',
+      (tester) async {
+        await pumpGit(tester, look, height: height);
+        collectLayoutErrors(tester, 'git short ${look.name}');
+        expectNoOverflow('the commit form on a short screen');
+        expect(find.text('Commit'), findsOneWidget, reason: 'the commit form is still there');
+        expect(find.byType(SingleChildScrollView), findsWidgets, reason: 'the form can scroll when it does not fit');
+      },
+    );
+  }
+
   testWidgets('the Commit button still commits, with the message typed', (
     tester,
   ) async {
@@ -137,6 +154,8 @@ void main() {
     await tester.pump();
     await tester.enterText(find.byType(TextField), 'Fix the commit row');
     await tester.pump();
+    // At 2x the commit form scrolls inside its half of the body; bring the primary button into view first.
+    await tester.scrollUntilVisible(find.text('Commit'), 100, scrollable: find.byType(Scrollable).last);
     await tester.tap(find.text('Commit'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
