@@ -86,9 +86,21 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.getSize(find.byType(TextField).last).width, greaterThan(150));
+    expect(tester.getSize(find.byType(TextField).last).height, greaterThanOrEqualTo(48));
     final close = tester.getSemantics(find.byTooltip('Close')).rect;
     expect(close.width, greaterThanOrEqualTo(48));
     expect(close.height, greaterThanOrEqualTo(48));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('at 500 dp and 1.3x the find bar still gives the field two rows', (tester) async {
+    await open(tester, width: 500, textScale: 1.3);
+    await tester.tap(find.byTooltip('Find'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.getSize(find.byType(TextField).last).width, greaterThan(300));
+    final close = tester.getSemantics(find.byTooltip('Close')).rect;
+    expect(close.width, greaterThanOrEqualTo(48));
     expect(tester.takeException(), isNull);
   });
 

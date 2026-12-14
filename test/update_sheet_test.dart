@@ -158,6 +158,7 @@ void main() {
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
+    expect(find.text('Later'), findsNothing, reason: 'Later closed the sheet');
   });
 
   testWidgets('at 320 dp and 2x the sheet scrolls; the auto-check switch is reachable', (tester) async {
@@ -173,7 +174,8 @@ void main() {
     await tester.drag(find.byType(ListView).first, const Offset(0, -400));
     await tester.pump();
     expect(find.text('Check for updates automatically'), findsOneWidget);
-    expect(tester.getRect(find.text('Check for updates automatically')).bottom, lessThanOrEqualTo(844));
+    final screenHeight = tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    expect(tester.getRect(find.text('Check for updates automatically')).bottom, lessThanOrEqualTo(screenHeight));
     await _close(tester);
   });
 

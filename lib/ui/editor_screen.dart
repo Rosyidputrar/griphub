@@ -788,7 +788,7 @@ class _EditorScreenState extends State<EditorScreen>
               controller: controller,
               readOnly: readOnly,
               narrow:
-                  MediaQuery.sizeOf(context).width < 400 || MediaQuery.textScalerOf(context).scale(1) >= 1.2,
+                  MediaQuery.sizeOf(context).width < 500 || MediaQuery.textScalerOf(context).scale(1) >= 1.2,
             ),
             toolbarController: MobileSelectionToolbarController(
               builder: _toolbar,

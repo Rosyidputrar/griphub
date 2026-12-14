@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -418,8 +419,11 @@ builder: (context, scroll) => _IssueSheet(
     return LayoutBuilder(
       builder: (context, box) {
         // On a short screen (568 dp at 1.3x, landscape) the commit form is taller than the space left under the list.
-        // Keep at least 100 dp for the list; the form scrolls inside whatever it gets, so nothing is clipped off-screen.
-        final maxBar = box.maxHeight.isFinite ? (box.maxHeight - 100).clamp(0.0, box.maxHeight) : double.infinity;
+        // Keep at least 100 dp for the list and at least 100 dp for the form; the form scrolls inside whatever it
+        // gets, so the Commit label is never clipped to a sliver.
+        final maxBar = box.maxHeight.isFinite
+            ? math.min(box.maxHeight, math.max(100.0, box.maxHeight - 100))
+            : double.infinity;
         return Column(
           children: [
             Expanded(

@@ -152,8 +152,9 @@ void main() {
         expect(find.text('Commit'), findsOneWidget, reason: 'the commit form is still there');
         expect(find.byType(SingleChildScrollView), findsWidgets, reason: 'the form can scroll when it does not fit');
         await tester.scrollUntilVisible(find.text('Commit'), 100, scrollable: find.byType(Scrollable).last);
-        final commit = tester.getRect(find.byType(PrimaryButton));
-        expect(commit.center.dy, lessThanOrEqualTo(height), reason: 'Commit is reachable and tappable');
+        final label = tester.getRect(find.text('Commit'));
+        expect(label.top, greaterThanOrEqualTo(0));
+        expect(label.bottom, lessThanOrEqualTo(height), reason: 'the Commit label is fully reachable');
       },
     );
   }
