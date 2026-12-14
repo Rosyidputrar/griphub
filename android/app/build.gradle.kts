@@ -73,6 +73,15 @@ android {
 
     buildTypes {
         release {
+            // R8: shrink code and resources for the release APK. The rules in
+            // proguard-rules.pro keep the manifest components, plugin registration and
+            // the other reflective entry points alive; no global -dontobfuscate.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (keyProperties.isNotEmpty()) {
                 signingConfig = signingConfigs.getByName("release")
             } else if (allowDebugSigning) {
