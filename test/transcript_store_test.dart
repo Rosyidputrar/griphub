@@ -128,6 +128,27 @@ void main() {
     expect(store.generation, before + 1);
   });
 
+  test('reset drops the streaming entry and a queued attachment batch, not just the lists', () {
+    final batch = [(path: '/tmp/late.png', name: 'late.png', mime: 'image/png', size: 1)];
+    final streaming = AssistantEntry()..streaming = true;
+    store.entries.add(streaming);
+    store.queueAttachments(batch);
+    store.reset();
+
+    // If _streaming survived the reset, this would write into the detached entry.
+    store.finishAssistant({
+      'role': 'assistant',
+      'content': [
+        {'type': 'text', 'text': 'too late'},
+      ],
+    });
+    expect(streaming.orderedBlocks, isEmpty);
+
+    // If the batch survived, the first user message in the next chat would carry it.
+    store.addMessage({'role': 'user', 'content': 'after reset'});
+    expect(store.entries.whereType<UserEntry>().single.attachments, isEmpty);
+  });
+
   test('a notice notifies and counts; reset clears entries, tools, streaming and queued files', () {
     store.addMessage({'role': 'assistant', 'content': const []});
     store.tools['t'] = ToolRun('t');

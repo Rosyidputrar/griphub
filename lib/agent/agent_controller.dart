@@ -162,6 +162,8 @@ class AgentController extends ChangeNotifier {
   int get transcriptVersion => transcript.version;
 
   /// Source-compatible with the old writable field; the app only reads it (TurnFooterCache).
+  /// Writing it can leave cached turn footers stale.
+  @Deprecated('Read-only in the app; TurnFooterCache keys on this value.')
   set transcriptVersion(int value) => transcript.version = value;
 
   /// Live subagents, mirrored from the host's subagent_* records. They are
