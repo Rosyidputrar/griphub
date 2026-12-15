@@ -19,6 +19,7 @@ import 'offline_queue.dart';
 import 'plan_tracker.dart';
 import 'remote_mode.dart';
 import 'sent_attachments.dart';
+import 'session_store.dart';
 import 'subagent_notifications.dart';
 import 'subagents.dart';
 import 'todos.dart';
@@ -73,21 +74,40 @@ class AgentController extends ChangeNotifier {
   Map<String, dynamic> info = const {};
 
   // Session state
+  final session = SessionStore();
+
+  // Model catalog state (phase 5): still on the controller until ModelStore lands.
   ModelInfo? model;
   String thinkingLevel = 'off';
   List<String> thinkingLevels = const ['off'];
-  String? sessionId;
-  String? sessionName;
-  String? sessionFile;
-  String cwd = '';
-  bool busy = false;
 
-  /// The open chat is a plain conversation (agent/src/chatmode.ts): a few tools, no project, no plan mode. False for a
-  /// coding chat, and with a host from before chat mode.
-  bool isChat = false;
-
-  /// Set when the current model is billed differently than the user may expect.
-  String? billingNotice;
+  String? get sessionId => session.id;
+  set sessionId(String? value) => session.id = value;
+  String? get sessionName => session.name;
+  set sessionName(String? value) => session.name = value;
+  String? get sessionFile => session.file;
+  set sessionFile(String? value) => session.file = value;
+  String get cwd => session.cwd;
+  set cwd(String value) => session.cwd = value;
+  bool get isChat => session.isChat;
+  set isChat(bool value) => session.isChat = value;
+  String? get billingNotice => session.billingNotice;
+  set billingNotice(String? value) => session.billingNotice = value;
+  bool get busy => session.busy;
+  set busy(bool value) => session.busy = value;
+  String? get verifying => session.verifying;
+  set verifying(String? value) => session.verifying = value;
+  DateTime? get turnStartedAt => session.turnStartedAt;
+  set turnStartedAt(DateTime? value) => session.turnStartedAt = value;
+  bool get planMode => session.planMode;
+  set planMode(bool value) => session.planMode = value;
+  String get approvalMode => session.approvalMode;
+  set approvalMode(String value) => session.approvalMode = value;
+  SmartRouterState get smartRouter => session.smartRouter;
+  set smartRouter(SmartRouterState value) => session.smartRouter = value;
+  List<RoutingDecision> get routingLog => session.routingLog;
+  set routingLog(List<RoutingDecision> value) => session.routingLog = value;
+  Set<int> get autoRoutedTurns => session.autoRoutedTurns;
 
   /// Who asks whether a vision model may read a picture for this chat ("ask first" in Settings → Vision translator):
   /// every chat screen on screen adds itself and removes itself when it goes, and the newest one asks. A stack, not
@@ -127,29 +147,9 @@ class AgentController extends ChangeNotifier {
     return text.trim().isEmpty ? null : (text: text, name: r['name'] as String? ?? '', credits: (r['credits'] as num?)?.toDouble());
   }
 
-  /// The verification command running now for the open chat (agent/src/verify.ts), for the activity line; null when
-  /// none runs.
-  String? verifying;
-
   /// The whole output of a verification run.
   Future<String> verifyOutput(String id) async =>
       ((await client.call<Map>('verify_output', {'outputId': id}))['output'] as String?) ?? '';
-
-  /// Smart router ("Otomatis (Pintar)") for the open chat.
-  SmartRouterState smartRouter = const SmartRouterState();
-
-  /// The open chat's routing decisions, oldest first (loaded with the chat, then added to as they happen).
-  List<RoutingDecision> routingLog = const [];
-
-  /// User turns (0-based) whose model the smart router picked: their footers say so.
-  Set<int> get autoRoutedTurns => {
-    for (final d in routingLog)
-      if (d.kind == 'route') d.turn,
-  };
-
-  /// Plan mode: the agent plans first and changes nothing until approved.
-  bool planMode = false;
-  String approvalMode = 'ask_risky';
 
   /// The open chat's entries, tools, streaming message and pending attachments.
   late final transcript = TranscriptStore(sessionId: () => sessionId, notify: notifyListeners);
@@ -173,10 +173,6 @@ class AgentController extends ChangeNotifier {
   /// Whether the host's job list was read at least once: until then, a card without a job is just not loaded yet, not
   /// a job the host lost (it forgets them when it restarts).
   bool jobsLoaded = false;
-
-  /// When the running turn began, by this phone's clock (from the host's count when the app joins a turn already
-  /// under way); null between turns. The chat's live clock counts from here.
-  DateTime? turnStartedAt;
 
   /// The UI language for texts the controller produces (notifications). The
   /// app sets it to `tr`; tests and the default keep English.
