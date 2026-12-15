@@ -7,7 +7,12 @@ import 'package:griphub_agent/agent/subagent_notifications.dart';
 import 'package:griphub_agent/agent/subagent_notifications_coordinator.dart';
 import 'package:griphub_agent/agent/subagents.dart';
 
-Map<String, dynamic> started({String id = 'sub-1', String parent = 'chat-1.jsonl', String status = 'running'}) => {
+Map<String, dynamic> started({
+  String id = 'sub-1',
+  String parent = 'chat-1.jsonl',
+  String status = 'running',
+  int createdAt = 1000,
+}) => {
   'type': 'subagent_started',
   'subagent': {
     'id': id,
@@ -16,7 +21,7 @@ Map<String, dynamic> started({String id = 'sub-1', String parent = 'chat-1.jsonl
     'brief': 'Riset',
     'profile': 'read',
     'status': status,
-    'createdAt': 1000,
+    'createdAt': createdAt,
     'startedAt': 1000,
     'toolCalls': [],
     'queue': [],
@@ -35,6 +40,7 @@ void main() {
   var refreshes = 0;
   var background = false;
   var openFile = 'chat-1.jsonl';
+  Future<void> Function()? onRefresh;
 
   AppSettings allOn() => AppSettings({
     'subagentNotifyRunning': true,
@@ -51,6 +57,7 @@ void main() {
     refreshes = 0;
     background = false;
     openFile = 'chat-1.jsonl';
+    onRefresh = null;
     notifications = SubagentNotifications(
       store: store,
       sessionFile: () => openFile,
@@ -59,6 +66,7 @@ void main() {
       settings: () => settings,
       refreshSettings: () async {
         refreshes++;
+        if (onRefresh != null) await onRefresh!();
         return settings ?? allOn();
       },
       notify: (id, title, body, {channel = 'chats', launch, actions = const []}) async {
@@ -107,6 +115,26 @@ void main() {
     expect(cancelled, contains(SubagentNotifier.runningId), reason: 'turning it off clears the running post');
   });
 
+  test('loaded settings are not refreshed again', () async {
+    store.applyRecord(started(parent: 'other.jsonl'));
+    await notifications.syncRunning();
+    expect(refreshes, 0);
+    expect(posted, hasLength(1));
+  });
+
+  test('running sync orders unseen active subagents by createdAt', () async {
+    store.applyRecord(started(id: 'late', parent: 'other.jsonl', createdAt: 2000));
+    store.applyRecord(started(id: 'early', parent: 'another.jsonl', createdAt: 1000));
+    await notifications.syncRunning();
+    expect(posted.single['launch'], {'action': 'open_chat', 'path': 'another.jsonl'});
+  });
+
+  test('the session id also counts as the open chat', () async {
+    store.applyRecord(started(parent: 'chat-1'));
+    await notifications.syncRunning();
+    expect(posted, isEmpty);
+  });
+
   test('finished notifies with the done/failed toggles, stopped does not', () async {
     store.applyRecord(started(id: 'done', parent: 'other.jsonl', status: 'done'));
     await notifications.syncRecord({
@@ -132,6 +160,31 @@ void main() {
     expect(posted, isEmpty);
   });
 
+  test('done and failed toggles are independent', () async {
+    store.applyRecord(started(id: 'done', parent: 'other.jsonl', status: 'done'));
+    settings = AppSettings({'subagentNotifyDone': false, 'subagentNotifyFailed': true});
+    await notifications.syncRecord({
+      'type': 'subagent_finished',
+      'subagent': {...(started(id: 'done', parent: 'other.jsonl', status: 'done')['subagent'] as Map)},
+    }, null);
+    expect(posted, isEmpty);
+
+    store.applyRecord(started(id: 'failed', parent: 'other.jsonl', status: 'failed'));
+    settings = AppSettings({'subagentNotifyDone': true, 'subagentNotifyFailed': false});
+    await notifications.syncRecord({
+      'type': 'subagent_finished',
+      'subagent': {...(started(id: 'failed', parent: 'other.jsonl', status: 'failed')['subagent'] as Map)},
+    }, null);
+    expect(posted, isEmpty);
+
+    settings = AppSettings({'subagentNotifyDone': false, 'subagentNotifyFailed': true});
+    await notifications.syncRecord({
+      'type': 'subagent_finished',
+      'subagent': {...(started(id: 'failed', parent: 'other.jsonl', status: 'failed')['subagent'] as Map)},
+    }, null);
+    expect(posted.map((p) => p['title']), contains('Subagent failed'));
+  });
+
   test('an approval request notifies once; an answered one cancels', () async {
     store.applyRecord(started(parent: 'other.jsonl'));
     store.applyRecord({
@@ -154,5 +207,48 @@ void main() {
     final id = posted.single['id'] as int;
     await notifications.syncRecord({'type': 'subagent_approval_dismiss'}, 'a1');
     expect(cancelled, contains(id));
+  });
+
+  test('an approval answered during the settings fetch does not notify', () async {
+    settings = null;
+    store.applyRecord(started(parent: 'other.jsonl'));
+    store.applyRecord({
+      'type': 'subagent_approval_request',
+      'subagentId': 'sub-1',
+      'approvalId': 'a1',
+      'toolName': 'bash',
+      'summary': 'rm',
+      'reason': 'r',
+      'key': 'k',
+    });
+    onRefresh = () async {
+      store.applyRecord({'type': 'subagent_approval_dismiss', 'subagentId': 'sub-1', 'approvalId': 'a1'});
+    };
+    await notifications.syncRecord({
+      'type': 'subagent_approval_request',
+      'subagentId': 'sub-1',
+      'approvalId': 'a1',
+    }, null);
+    expect(posted.where((p) => p['title'] == 'Subagent needs approval'), isEmpty);
+  });
+
+  test('approval notifications obey their toggle', () async {
+    settings = AppSettings({'subagentNotifyApproval': false});
+    store.applyRecord(started(parent: 'other.jsonl'));
+    store.applyRecord({
+      'type': 'subagent_approval_request',
+      'subagentId': 'sub-1',
+      'approvalId': 'a1',
+      'toolName': 'bash',
+      'summary': 'rm',
+      'reason': 'r',
+      'key': 'k',
+    });
+    await notifications.syncRecord({
+      'type': 'subagent_approval_request',
+      'subagentId': 'sub-1',
+      'approvalId': 'a1',
+    }, null);
+    expect(posted, isEmpty);
   });
 }
