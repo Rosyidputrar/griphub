@@ -541,7 +541,6 @@ class AgentController extends ChangeNotifier {
   List<OfflinePrompt> get offlinePrompts => offline.prompts;
 
   /// Tests and goldens seed the queue directly; the app only adds through hold()/load().
-  @visibleForTesting
   set offlinePrompts(List<OfflinePrompt> prompts) => offline.replaceAll(prompts);
 
   /// The open chat's waiting messages (and any kept before chats were known).
