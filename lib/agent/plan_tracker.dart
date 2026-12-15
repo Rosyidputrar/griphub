@@ -4,7 +4,8 @@ import 'todos.dart';
 /// Derives the plan a chat should show from its transcript, caches it between streaming frames,
 /// and remembers which earlier plans the user dismissed.
 ///
-/// It only reads the transcript and tool map; the controller still owns both and remains the
+/// It reads the transcript and tools through suppliers and keeps the latest current-turn plan on
+/// disk so it survives compaction. The controller still owns both collections and remains the
 /// single [ChangeNotifier] for now.
 class PlanTracker {
   PlanTracker({
@@ -12,8 +13,7 @@ class PlanTracker {
     required this.tools,
     required this.sessionId,
     required this.notify,
-    PlanStore? store,
-  }) : _store = store ?? PlanStore.instance;
+  }) : _store = PlanStore.instance;
 
   /// Suppliers, not captured lists: a later TranscriptStore may swap the collections on a chat switch.
   final List<ChatEntry> Function() entries;

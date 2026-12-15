@@ -40,8 +40,7 @@ class OfflineQueue {
     required this.queueAttachments,
     required this.noteQueued,
     required this.retractAttachments,
-    OfflinePromptStore? store,
-  }) : _store = store ?? OfflinePromptStore.instance;
+  }) : _store = OfflinePromptStore.instance;
 
   final OfflineTransport transport;
 
@@ -91,7 +90,7 @@ class OfflineQueue {
   void load() => _prompts = _store.load();
 
   /// Adopts [prompts] by reference, without persisting or notifying (the old field assignment did
-  /// the same); the controller's test seam.
+  /// the same); called by the controller's test-only setter.
   void replaceAll(List<OfflinePrompt> prompts) => _prompts = prompts;
 
   /// Keeps a message for later; returns true, as the composer clears.

@@ -3,12 +3,12 @@ import 'models.dart';
 /// Memory proposals, their decisions and the memory lists a screen reads (agent/src/memory.ts).
 ///
 /// The store owns the proposal map and the host calls; the controller remains the single
-/// [ChangeNotifier] and delegates its public memory methods here for now.
+/// ChangeNotifier and delegates its public memory methods here for now.
 class MemoryStore {
   MemoryStore({required this.call, required this.notify});
 
-  /// Sends one host command. A function, not the whole [AgentClient], so the store can be driven
-  /// in tests without a controller or a link.
+  /// Sends one host command. A function, not the whole agent client, so the store can be driven in
+  /// tests without a controller or a link.
   final Future<Object?> Function(String type, Map<String, dynamic> args) call;
   final void Function() notify;
 

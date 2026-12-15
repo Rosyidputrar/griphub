@@ -101,6 +101,21 @@ void main() {
     expect(t.todo?.id, 'p1');
   });
 
+  test('the saved plan is per chat, even with the same transcript object', () {
+    PlanStore.instance.remember(
+      'a',
+      TodoState(TodoPlan(parseTodos(_unfinished)), id: 'savedA', currentTurn: true),
+    );
+    final entries = <ChatEntry>[NoticeEntry('Earlier messages were summarized to save context.')];
+    var chat = 'a';
+    final t = PlanTracker(entries: () => entries, tools: () => const {}, sessionId: () => chat, notify: () {});
+    expect(t.todo?.id, 'savedA');
+    chat = 'b';
+    expect(t.todo, isNull, reason: 'chat b has no saved plan');
+    chat = 'a';
+    expect(t.todo?.id, 'savedA');
+  });
+
   test('a plan saved before compaction stands in when the call is gone', () {
     PlanStore.instance.remember(
       'chat',

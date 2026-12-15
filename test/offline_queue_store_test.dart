@@ -81,6 +81,13 @@ void main() {
     expect(q.prompts.map((p) => p.text), ['first', 'second', 'other chat']);
   });
 
+  test('the empty queue is growable before boot, like the old public field', () {
+    final q = queue();
+    q.prompts.add(OfflinePrompt(id: 'x', text: 'added before load'));
+    expect(q.prompts.single.text, 'added before load');
+    expect(notifications, 0);
+  });
+
   test('loads what a previous run kept, and a prompt with no chat is seen everywhere', () {
     OfflinePromptStore.instance.save([OfflinePrompt(id: 'old', text: 'from yesterday')]);
     final q = queue()..load();
