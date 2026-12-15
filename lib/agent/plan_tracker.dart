@@ -5,7 +5,7 @@ import 'todos.dart';
 /// and remembers which earlier plans the user dismissed.
 ///
 /// It reads the transcript and tools through suppliers and keeps the latest current-turn plan on
-/// disk so it survives compaction. The controller still owns both collections and remains the
+/// disk so it survives compaction. TranscriptStore owns both collections; the controller remains the
 /// single [ChangeNotifier] for now.
 class PlanTracker {
   PlanTracker({

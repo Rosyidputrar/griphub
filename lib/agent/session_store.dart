@@ -17,17 +17,22 @@ class SessionStore {
 
   bool busy = false;
 
-  /// The verification command running now for the open chat; null when none runs.
+  /// The verification command running now for the open chat, for the activity line (agent/src/verify.ts);
+  /// null when none runs.
   String? verifying;
 
-  /// When the running turn began, by this phone's clock; null between turns.
+  /// When the running turn began, by this phone's clock (from the host's count when the app joins a
+  /// turn already under way); null between turns. The chat's live clock counts from here.
   DateTime? turnStartedAt;
 
+  /// Plan mode: the agent plans first and changes nothing until approved.
   bool planMode = false;
   String approvalMode = 'ask_risky';
+
+  /// Smart router ("Otomatis (Pintar)") for the open chat.
   SmartRouterState smartRouter = const SmartRouterState();
 
-  /// The open chat's routing decisions, oldest first.
+  /// The open chat's routing decisions, oldest first (loaded with the chat, then added to as they happen).
   List<RoutingDecision> routingLog = const [];
 
   /// User turns (0-based) whose model the smart router picked: their footers say so.

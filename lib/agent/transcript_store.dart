@@ -4,8 +4,8 @@ import 'sent_attachments.dart';
 /// The open chat's transcript: entries, tool runs, the assistant message being streamed and the
 /// attachment batches waiting for their echoed user message.
 ///
-/// The controller still owns the session id and the event routing; this object owns the transcript
-/// mutation rules (history append, deltas, reset, notices) and can be driven in tests directly.
+/// SessionStore owns the chat identity and the controller owns event routing; this object owns the
+/// transcript mutation rules (history append, deltas, reset, notices) and can be driven in tests.
 class TranscriptStore {
   TranscriptStore({required this.sessionId, required this.notify});
 
@@ -20,6 +20,10 @@ class TranscriptStore {
   /// derived views (the turn footers) can cache per version instead of rescanning every frame.
   int version = 0;
 
+  /// Bumped only when the transcript is replaced/reset (a chat switch, history reload, rewind/fork),
+  /// not on every append. Async fills use this to detect a stale reply.
+  int generation = 0;
+
   AssistantEntry? _streaming;
   final _pendingAttachments = <List<SentAttachment>>[];
 
@@ -27,7 +31,7 @@ class TranscriptStore {
 
   void clearStreaming() => _streaming = null;
 
-  /// Starts a tool run (a live event) or returns the one already started.
+  /// Starts a tool run (a live event), replacing any run already under that id.
   ToolRun startTool(String id) {
     final run = ToolRun(id);
     tools[id] = run;
@@ -205,6 +209,7 @@ class TranscriptStore {
 
   void reset() {
     version++;
+    generation++;
     entries.clear();
     tools.clear();
     _streaming = null;

@@ -115,12 +115,27 @@ void main() {
     expect(store.entries.whereType<UserEntry>().last.attachments, isEmpty);
   });
 
+  test('tool starts replace, tool() creates a missing run, and reset bumps generation', () {
+    final a = store.startTool('t');
+    expect(identical(store.tools['t'], a), isTrue);
+    final b = store.startTool('t');
+    expect(identical(store.tools['t'], b), isTrue);
+    expect(identical(a, b), isFalse);
+    final c = store.tool('new');
+    expect(store.tools['new'], same(c));
+    final before = store.generation;
+    store.reset();
+    expect(store.generation, before + 1);
+  });
+
   test('a notice notifies and counts; reset clears entries, tools, streaming and queued files', () {
     store.addMessage({'role': 'assistant', 'content': const []});
     store.tools['t'] = ToolRun('t');
+    final beforeNotice = store.version;
     store.addNotice('Something happened', error: true);
     expect(store.entries.whereType<NoticeEntry>().single.error, isTrue);
     expect(notifications, 1);
+    expect(store.version, beforeNotice + 1, reason: 'turn footers key on this bump');
     final version = store.version;
     store.reset();
     expect(store.entries, isEmpty);

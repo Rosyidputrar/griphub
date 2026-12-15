@@ -160,6 +160,8 @@ class AgentController extends ChangeNotifier {
   /// Bumped whenever the transcript's structure or a turn's final reply changes, so expensive derived views (the
   /// turn footers) can cache per version instead of rescanning on every streaming frame (PERF-05).
   int get transcriptVersion => transcript.version;
+
+  /// Source-compatible with the old writable field; the app only reads it (TurnFooterCache).
   set transcriptVersion(int value) => transcript.version = value;
 
   /// Live subagents, mirrored from the host's subagent_* records. They are
@@ -813,10 +815,10 @@ class AgentController extends ChangeNotifier {
     final users = entries.whereType<UserEntry>().toList();
     if (users.isEmpty || users.every((e) => (e.entryId ?? '').isNotEmpty)) return;
     final sid = sessionId;
-    final generation = transcriptVersion;
+    final generation = transcript.generation;
     try {
       final ids = (await client.call<List>('user_entry_ids')).cast<String>();
-      if (sid != sessionId || generation != transcriptVersion || ids.length != users.length) return;
+      if (sid != sessionId || generation != transcript.generation || ids.length != users.length) return;
       for (var i = 0; i < users.length; i++) {
         if ((users[i].entryId ?? '').isEmpty) users[i].entryId = ids[i];
       }
