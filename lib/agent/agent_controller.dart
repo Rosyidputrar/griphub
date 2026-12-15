@@ -13,6 +13,7 @@ import 'host_messages.dart';
 import 'integrations.dart';
 import 'jobs.dart';
 import 'memory_store.dart';
+import 'model_store.dart';
 import 'models.dart';
 import 'offline_prompts.dart';
 import 'offline_queue.dart';
@@ -76,10 +77,19 @@ class AgentController extends ChangeNotifier {
   // Session state
   final session = SessionStore();
 
-  // Model catalog state; ModelStore is the next extraction.
-  ModelInfo? model;
-  String thinkingLevel = 'off';
-  List<String> thinkingLevels = const ['off'];
+  // Model catalog state.
+  late final modelStore = ModelStore(
+    call: (type, args) => client.call<Object?>(type, args),
+    applyState: (state) async => _applyState(state),
+    notify: notifyListeners,
+  );
+
+  ModelInfo? get model => modelStore.model;
+  set model(ModelInfo? value) => modelStore.model = value;
+  String get thinkingLevel => modelStore.thinkingLevel;
+  set thinkingLevel(String value) => modelStore.thinkingLevel = value;
+  List<String> get thinkingLevels => modelStore.thinkingLevels;
+  set thinkingLevels(List<String> value) => modelStore.thinkingLevels = value;
 
   String? get sessionId => session.id;
   set sessionId(String? value) => session.id = value;
@@ -408,26 +418,22 @@ class AgentController extends ChangeNotifier {
   /// Hides a plan from an earlier turn that no longer applies.
   void dismissPlan(String id) => plans.dismiss(id);
 
-  List<ProviderInfo> providers = const [];
-  List<ModelInfo> models = const [];
+  List<ProviderInfo> get providers => modelStore.providers;
+  set providers(List<ProviderInfo> value) => modelStore.providers = value;
+  List<ModelInfo> get models => modelStore.models;
+  set models(List<ModelInfo> value) => modelStore.models = value;
 
   /// Login prompts and notices from pi's auth flow, handled by the UI.
-  final authRecords = StreamController<Map<String, dynamic>>.broadcast();
+  StreamController<Map<String, dynamic>> get authRecords => modelStore.authRecords;
 
   Timer? _notifyTimer;
   Timer? _unlockTimer;
 
-  bool get hasModel => model != null;
+  bool get hasModel => modelStore.hasModel;
 
   /// The display name for a model id from a transcript ("claude-sonnet-5-5" -> "Claude Sonnet 5.5"),
   /// or the id itself when the model isn't in the list.
-  String modelLabel(String id) {
-    if (model?.id == id) return model!.name;
-    for (final m in models) {
-      if (m.id == id) return m.name;
-    }
-    return id;
-  }
+  String modelLabel(String id) => modelStore.modelLabel(id);
 
   /// The tool the agent is running right now, for the ongoing notification.
   String? runningTool;
@@ -893,22 +899,9 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Models & providers
 
-  Future<void> refreshProviders() async {
-    final list = await client.call<List>('providers');
-    providers = list.map((e) => ProviderInfo((e as Map).cast<String, dynamic>())).toList()
-      ..sort((a, b) {
-        if (a.configured != b.configured) return a.configured ? -1 : 1;
-        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-      });
-    final available = await client.call<List>('models');
-    models = available.map((e) => ModelInfo((e as Map).cast<String, dynamic>())).toList();
-    notifyListeners();
-  }
+  Future<void> refreshProviders() => modelStore.refresh();
 
-  Future<void> setModel(ModelInfo m) async {
-    _applyState(await client.call<Map<String, dynamic>>('set_model', {'provider': m.provider, 'model': m.id}));
-    notifyListeners();
-  }
+  Future<void> setModel(ModelInfo m) => modelStore.setModel(m);
 
   /// How the agent asks before acting (`ask_all`, `ask_risky`, `auto`): saved on the host for every chat, and shown at once.
   Future<void> setApprovalMode(String mode) async {
@@ -1095,54 +1088,21 @@ class AgentController extends ChangeNotifier {
     return text;
   });
 
-  Future<void> setThinking(String level) async {
-    _applyState(await client.call<Map<String, dynamic>>('set_thinking', {'level': level}));
-    notifyListeners();
-  }
+  Future<void> setThinking(String level) => modelStore.setThinking(level);
 
-  Future<void> login(String provider, String method) async {
-    await client.call('login', {'provider': provider, 'method': method});
-    await refreshProviders();
-    if (model == null) {
-      _applyState(await client.call<Map<String, dynamic>>('state'));
-      if (model == null && models.isNotEmpty) await setModel(models.first);
-    }
-    notifyListeners();
-  }
+  Future<void> login(String provider, String method) => modelStore.login(provider, method);
 
-  void answerAuth(int authId, String? value) {
-    client.call('auth_reply', {'authId': authId, 'value': value, 'cancel': value == null});
-  }
+  void answerAuth(int authId, String? value) => modelStore.answerAuth(authId, value);
 
-  Future<void> logout(String provider) async {
-    await client.call('logout', {'provider': provider});
-    await refreshProviders();
-    _applyState(await client.call<Map<String, dynamic>>('state'));
-    notifyListeners();
-  }
+  Future<void> logout(String provider) => modelStore.logout(provider);
 
   /// Custom endpoints (base URL + API key) the user added.
-  Future<List<CustomProvider>> customProviders() async =>
-      (await client.call<List>('custom_providers'))
-          .map((e) => CustomProvider((e as Map).cast<String, dynamic>()))
-          .toList();
+  Future<List<CustomProvider>> customProviders() => modelStore.customProviders();
 
   /// Adds or updates a custom endpoint; an empty apiKey keeps the saved one.
-  Future<void> saveCustomProvider(Map<String, dynamic> provider) async {
-    await client.call('custom_provider_save', {'provider': provider});
-    await refreshProviders();
-    // The host swaps in the saved definition for the open chat: pick up its thinking levels and limits.
-    _applyState(await client.call<Map<String, dynamic>>('state'));
-    if (model == null && models.isNotEmpty) await setModel(models.first);
-    notifyListeners();
-  }
+  Future<void> saveCustomProvider(Map<String, dynamic> provider) => modelStore.saveCustomProvider(provider);
 
-  Future<void> deleteCustomProvider(String id) async {
-    await client.call('custom_provider_delete', {'providerId': id});
-    await refreshProviders();
-    _applyState(await client.call<Map<String, dynamic>>('state'));
-    notifyListeners();
-  }
+  Future<void> deleteCustomProvider(String id) => modelStore.deleteCustomProvider(id);
 
   /// Lists the models an endpoint serves. Without [apiKey], the key saved for [providerId] is used.
   Future<List<CustomModel>> fetchProviderModels({
@@ -1150,15 +1110,7 @@ class AgentController extends ChangeNotifier {
     required String baseUrl,
     String apiKey = '',
     String? providerId,
-  }) async {
-    final list = await client.call<List>('custom_provider_fetch_models', {
-      'api': api,
-      'baseUrl': baseUrl,
-      'apiKey': apiKey,
-      'providerId': ?providerId,
-    });
-    return list.map((e) => CustomModel((e as Map).cast<String, dynamic>())).toList();
-  }
+  }) => modelStore.fetchProviderModels(api: api, baseUrl: baseUrl, apiKey: apiKey, providerId: providerId);
 
   // -------------------------------------------------------------------------
   // Event handling
@@ -1185,7 +1137,7 @@ class AgentController extends ChangeNotifier {
         unawaited(_syncSubagentNotifications(record, answered));
         _scheduleNotify();
       case 'auth_prompt' || 'auth_event' || 'auth_dismiss':
-        authRecords.add(record);
+        modelStore.addAuthRecord(record);
       case 'job':
         jobStore.apply((record['job'] as Map).cast<String, dynamic>());
         features.setJobsRunning(jobStore.running);
@@ -1373,10 +1325,7 @@ class AgentController extends ChangeNotifier {
 
   void _applyState(Map<String, dynamic> s) {
     final wasChat = sessionId;
-    final m = s['model'];
-    model = m == null ? null : ModelInfo((m as Map).cast<String, dynamic>());
-    thinkingLevel = s['thinkingLevel'] as String? ?? 'off';
-    thinkingLevels = (s['thinkingLevels'] as List? ?? const ['off']).cast<String>();
+    modelStore.applyHostState(s);
     sessionId = s['sessionId'] as String?;
     // A chat with messages kept while the server was away is open again: they go now (on its last visit the link may
     // have come back while another chat was open).
@@ -1429,7 +1378,7 @@ class AgentController extends ChangeNotifier {
     _unlockTimer?.cancel();
     bootStatus.dispose();
     _notifyTimer?.cancel();
-    authRecords.close();
+    modelStore.dispose();
     switchProblems.close();
     viewFinished.close();
     super.dispose();
