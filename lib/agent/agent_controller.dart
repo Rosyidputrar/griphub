@@ -19,6 +19,7 @@ import 'offline_queue.dart';
 import 'plan_tracker.dart';
 import 'remote_mode.dart';
 import 'sent_attachments.dart';
+import 'transcript_store.dart';
 import 'subagent_notifications.dart';
 import 'subagents.dart';
 import 'todos.dart';
@@ -150,12 +151,15 @@ class AgentController extends ChangeNotifier {
   bool planMode = false;
   String approvalMode = 'ask_risky';
 
-  final entries = <ChatEntry>[];
-  final tools = <String, ToolRun>{};
+  /// The open chat's entries, tools, streaming message and pending attachments.
+  late final transcript = TranscriptStore(sessionId: () => sessionId, notify: notifyListeners);
+
+  List<ChatEntry> get entries => transcript.entries;
+  Map<String, ToolRun> get tools => transcript.tools;
 
   /// Bumped whenever the transcript's structure or a turn's final reply changes, so expensive derived views (the
   /// turn footers) can cache per version instead of rescanning on every streaming frame (PERF-05).
-  int transcriptVersion = 0;
+  int get transcriptVersion => transcript.version;
 
   /// Live subagents, mirrored from the host's subagent_* records. They are
   /// never transcript entries: the card list is rendered from here.
@@ -317,7 +321,7 @@ class AgentController extends ChangeNotifier {
         }
       }
       _applyState(state);
-      _streaming = null;
+      transcript.clearStreaming();
       await loadHistory();
       await refreshSubagents();
       await refreshJobs().catchError((_) {});
@@ -409,7 +413,6 @@ class AgentController extends ChangeNotifier {
   /// Login prompts and notices from pi's auth flow, handled by the UI.
   final authRecords = StreamController<Map<String, dynamic>>.broadcast();
 
-  AssistantEntry? _streaming;
   Timer? _notifyTimer;
   Timer? _unlockTimer;
 
@@ -602,7 +605,7 @@ class AgentController extends ChangeNotifier {
       var ordinal = 0;
       for (final m in (r['messages'] as List? ?? const []).cast<Map>()) {
         final msg = m.cast<String, dynamic>();
-        addSavedMessage(
+        TranscriptStore.addSavedMessage(
           msg,
           v.entries,
           v.tools,
@@ -793,7 +796,7 @@ class AgentController extends ChangeNotifier {
     _resetTranscript();
     var added = 0;
     for (final m in messages.cast<Map>()) {
-      _addMessage(m.cast<String, dynamic>(), fromHistory: true);
+      transcript.addMessage(m.cast<String, dynamic>(), fromHistory: true);
       // Home is already on screen: let a long chat land in pieces instead of one blocking loop (PERF-06).
       if (++added % 120 == 0) await Future<void>.delayed(Duration.zero);
     }
@@ -1188,7 +1191,7 @@ class AgentController extends ChangeNotifier {
       case 'agent_done' when record['turnMs'] is num && record['retrying'] != true:
         final last = entries.lastWhere((e) => e is AssistantEntry, orElse: () => NoticeEntry(''));
         if (last is AssistantEntry) last.turnMs = (record['turnMs'] as num).toInt();
-        transcriptVersion++;
+        transcript.bump();
         turnStartedAt = null;
         _scheduleNotify();
         // A message heard live has no entry id yet: the host says them now that the turn is saved.
@@ -1258,18 +1261,16 @@ class AgentController extends ChangeNotifier {
       case 'agent_settled':
         _setBusy(false);
         runningTool = null;
-        _streaming = null;
+        transcript.clearStreaming();
         _refreshStateQuietly();
       case 'message_start':
-        _addMessage((e['message'] as Map).cast<String, dynamic>());
+        transcript.addMessage((e['message'] as Map).cast<String, dynamic>());
       case 'message_update':
         _applyDelta((e['assistantMessageEvent'] as Map).cast<String, dynamic>());
       case 'message_end':
         final message = (e['message'] as Map).cast<String, dynamic>();
         if (message['role'] == 'assistant') {
-          (_streaming ?? _lastAssistant())?.applyMessage(message);
-          _streaming = null;
-          transcriptVersion++;
+          transcript.finishAssistant(message);
         }
       case 'tool_execution_start':
         tools[e['toolCallId'] as String] = ToolRun(e['toolCallId'] as String);
@@ -1288,13 +1289,13 @@ class AgentController extends ChangeNotifier {
         runningTool = null;
       // The older turns are being summarized; the line it adds runs a clock until compaction_end says how it went.
       case 'compaction_start':
-        entries.add(
+        transcript.entries.add(
           CompactionEntry(
             startedAt: clock(),
             limit: e['reason'] == 'limit' ? (e['limit'] as num?)?.toInt() : null,
           ),
         );
-        transcriptVersion++;
+        transcript.bump();
       case 'compaction_end':
         final c = entries.whereType<CompactionEntry>().where((c) => c.running).lastOrNull;
         if (c != null) {
@@ -1306,8 +1307,8 @@ class AgentController extends ChangeNotifier {
             ..error = e['errorMessage'] as String?
             ..tokensBefore = (result?['tokensBefore'] as num?)?.toInt()
             ..tokensAfter = (result?['estimatedTokensAfter'] as num?)?.toInt()
-            ..credits = _credits(result?['griphubCost']);
-          transcriptVersion++;
+            ..credits = TranscriptStore.creditsOf(result?['griphubCost']);
+          transcript.bump();
         }
       case 'session_info_changed':
         sessionName = e['name'] as String?;
@@ -1324,51 +1325,16 @@ class AgentController extends ChangeNotifier {
   /// composer queues first and retracts on refusal; the queue drains in
   /// transcript order, so rapid sends still line up. Cleared with the
   /// transcript on session switch, rewind and fork.
-  final _pendingAttachments = <List<SentAttachment>>[];
-
   /// Queues [files] to ride along with the next echoed user message.
-  void queueSentAttachments(List<SentAttachment> files) {
-    if (files.isNotEmpty) _pendingAttachments.add(files);
-  }
+  void queueSentAttachments(List<SentAttachment> files) => transcript.queueAttachments(files);
 
   /// Drops a queued batch that never reached the transcript (refused send).
-  void retractSentAttachments(List<SentAttachment> files) {
-    for (var i = _pendingAttachments.length - 1; i >= 0; i--) {
-      if (identical(_pendingAttachments[i], files)) {
-        _pendingAttachments.removeAt(i);
-        return;
-      }
-    }
-  }
+  void retractSentAttachments(List<SentAttachment> files) => transcript.retractAttachments(files);
 
   /// Adds a saved message as history would (for widget tests and goldens).
   @visibleForTesting
-  void addHistoryMessage(Map<String, dynamic> m) => _addMessage(m, fromHistory: true);
-
-  void _addMessage(Map<String, dynamic> m, {bool fromHistory = false}) {
-    transcriptVersion++;
-    switch (m['role']) {
-      case 'user' when fromHistory:
-        // The ordinal among user messages is assigned here, at append time,
-        // so it always matches the transcript order — including history
-        // reloads and rewind-and-resend (which reuses the index).
-        final ordinal = entries.whereType<UserEntry>().length;
-        addSavedMessage(m, entries, tools, attached: SentAttachments.instance.forMessage(sessionId, ordinal));
-      case 'user':
-        final ordinal = entries.whereType<UserEntry>().length;
-        final attached = _pendingAttachments.isNotEmpty ? _pendingAttachments.removeAt(0) : const <SentAttachment>[];
-        if (attached.isNotEmpty) SentAttachments.instance.record(sessionId, ordinal, attached);
-        addSavedMessage(m, entries, tools, attached: attached);
-      case 'assistant' when !fromHistory:
-        final entry = AssistantEntry();
-        if ((m['content'] as List?)?.isNotEmpty == true) entry.applyMessage(m);
-        entry.streaming = true;
-        entries.add(entry);
-        _streaming = entry;
-      default:
-        addSavedMessage(m, entries, tools);
-    }
-  }
+  @visibleForTesting
+  void addHistoryMessage(Map<String, dynamic> m) => transcript.addMessage(m, fromHistory: true);
 
   /// Adds a message as the chat's file keeps it to [entries] (and a tool's result to [tools]): history, or the turns
   /// a summary replaced ([summarizedTurns]). [attached]: the files sent with a user message.
@@ -1377,46 +1343,7 @@ class AgentController extends ChangeNotifier {
     List<ChatEntry> entries,
     Map<String, ToolRun> tools, {
     List<SentAttachment> attached = const [],
-  }) {
-    switch (m['role']) {
-      case 'user':
-        final (text, reads) = splitVisionReads(contentText(m['content']));
-        entries.add(UserEntry(
-          text,
-          images: contentImages(m['content']),
-          attachments: attached,
-          visionReads: reads,
-          entryId: m['griphubEntryId'] as String?,
-        ));
-      case 'assistant':
-        entries.add(
-          AssistantEntry()
-            ..applyMessage(m)
-            ..streaming = false,
-        );
-      case 'toolResult':
-        final run = tools.putIfAbsent(m['toolCallId'] as String, () => ToolRun(m['toolCallId'] as String));
-        run.output = contentText(m['content']);
-        run.images = contentImageData(m['content']);
-        run.imageJob = ImageJob.fromDetails(m['details']);
-        run.details = (m['details'] as Map?)?.cast<String, dynamic>();
-        run.status = m['isError'] == true ? ToolStatus.failed : ToolStatus.done;
-      case 'bashExecution':
-        entries.add(NoticeEntry('\$ ${m['command']}\n${m['output']}'));
-      case 'compactionSummary':
-        entries.add(
-          CompactionEntry(running: false, tokensBefore: (m['tokensBefore'] as num?)?.toInt())
-            ..credits = _credits(m['griphubCost']),
-        );
-      // A background job's result: the host's message to the agent, shown as a notice of the job's end.
-      case 'custom' when m['customType'] == 'griphub_job':
-        final job = (m['details'] as Map?)?['job'];
-        if (job is Map) entries.add(JobEntry(job.cast<String, dynamic>()));
-      case 'custom' when m['customType'] == 'griphub_verify':
-        final details = m['details'];
-        if (details is Map) entries.add(VerifyEntry(details.cast<String, dynamic>()));
-    }
-  }
+  }) => TranscriptStore.addSavedMessage(m, entries, tools, attached: attached);
 
   /// The open chat's older turns that a summary replaced: the model no longer gets them, but the chat's file keeps
   /// them, so they can still be read. Empty for a chat never summarized.
@@ -1425,70 +1352,18 @@ class AgentController extends ChangeNotifier {
     final entries = <ChatEntry>[];
     final tools = <String, ToolRun>{};
     for (final m in messages.cast<Map>()) {
-      addSavedMessage(m.cast<String, dynamic>(), entries, tools);
+      TranscriptStore.addSavedMessage(m.cast<String, dynamic>(), entries, tools);
     }
     return (entries: entries, tools: tools);
   }
 
   /// The credits of a host cost estimate (`griphubCost`), or null.
-  static double? _credits(Object? cost) => cost is Map ? (cost['credits'] as num?)?.toDouble() : null;
+  void _applyDelta(Map<String, dynamic> d) => transcript.applyDelta(d);
 
-  void _applyDelta(Map<String, dynamic> d) {
-    final entry = _streaming ??= _lastAssistant();
-    if (entry == null) return;
-    final index = d['contentIndex'] as int? ?? 0;
-    switch (d['type']) {
-      case 'text_start':
-        entry.block(index, BlockKind.text);
-      case 'text_delta':
-        entry.block(index, BlockKind.text).buffer.write(d['delta'] ?? '');
-      case 'text_end':
-        entry.block(index, BlockKind.text).text = d['content'] as String? ?? '';
-      case 'thinking_start':
-        entry.block(index, BlockKind.thinking);
-      case 'thinking_delta':
-        entry.block(index, BlockKind.thinking).buffer.write(d['delta'] ?? '');
-      case 'thinking_end':
-        entry.block(index, BlockKind.thinking).text = d['content'] as String? ?? '';
-      case 'toolcall_start':
-        entry.block(index, BlockKind.toolCall)
-          ..toolCallId = d['id'] as String?
-          ..toolName = d['toolName'] as String?;
-      case 'toolcall_delta':
-        final block = entry.block(index, BlockKind.toolCall);
-        block.toolCallId ??= d['id'] as String?;
-        block.toolName ??= d['toolName'] as String?;
-        block.buffer.write(d['delta'] ?? '');
-      case 'toolcall_end':
-        final call = (d['toolCall'] as Map?)?.cast<String, dynamic>();
-        if (call != null) {
-          entry.block(index, BlockKind.toolCall)
-            ..toolCallId = call['id'] as String?
-            ..toolName = call['name'] as String?
-            ..args = (call['arguments'] as Map?)?.cast<String, dynamic>();
-        }
-    }
-  }
-
-  AssistantEntry? _lastAssistant() {
-    for (final e in entries.reversed) {
-      if (e is AssistantEntry) return e.streaming ? e : null;
-    }
-    return null;
-  }
-
-  void _addNotice(String text, {bool error = false}) {
-    entries.add(NoticeEntry(text, error: error));
-    transcriptVersion++;
-    notifyListeners();
-  }
+  void _addNotice(String text, {bool error = false}) => transcript.addNotice(text, error: error);
 
   void _resetTranscript() {
-    transcriptVersion++;
-    entries.clear();
-    tools.clear();
-    _streaming = null;
-    _pendingAttachments.clear();
+    transcript.reset();
     queuedPrompts = const [];
     _queuedAttachments.clear();
   }
