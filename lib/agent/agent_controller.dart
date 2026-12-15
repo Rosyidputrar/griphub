@@ -21,7 +21,7 @@ import 'plan_tracker.dart';
 import 'remote_mode.dart';
 import 'sent_attachments.dart';
 import 'session_store.dart';
-import 'subagent_notifications.dart';
+import 'subagent_notifications_coordinator.dart';
 import 'subagents.dart';
 import 'todos.dart';
 import 'transcript_store.dart';
@@ -192,7 +192,13 @@ class AgentController extends ChangeNotifier {
   /// app sets it to `tr`; tests and the default keep English.
   String Function(String) translate = (s) => s;
 
-  late final subagentNotifier = SubagentNotifier(
+  late final subagentNotifications = SubagentNotifications(
+    store: subagentStore,
+    sessionFile: () => sessionFile,
+    sessionId: () => sessionId,
+    inBackground: () => inBackground,
+    settings: () => integrations.settings,
+    refreshSettings: () => integrations.refreshSettings(),
     notify: client.notify,
     cancel: client.cancelNotification,
     translate: (s) => translate(s),
@@ -207,60 +213,7 @@ class AgentController extends ChangeNotifier {
     _inBackground = v;
     // A server agent hears it in its next ping and pushes instead of staying quiet (notify.ts).
     client.inBackground = v;
-    unawaited(_syncRunningNotification());
-  }
-
-  /// Whether [s] belongs to the open chat.
-  bool _subagentIsOpen(SubagentState s) => s.parentSessionFile == sessionFile || s.parentSessionFile == sessionId;
-
-  /// Whether nobody is looking at [s]'s card right now.
-  bool _subagentUnseen(SubagentState s) => _inBackground || !_subagentIsOpen(s);
-
-  /// Settings drive the notification toggles. They are loaded at boot, but a
-  /// record can arrive first; then they are fetched before deciding.
-  Future<AppSettings?> _subagentSettings() async =>
-      integrations.settings ?? await integrations.refreshSettings().then<AppSettings?>((s) => s).catchError((_) => null);
-
-  Future<void> _syncRunningNotification() async {
-    final settings = await _subagentSettings();
-    await subagentNotifier.syncRunning(
-      subagentStore.all.where((s) => s.isActive && _subagentUnseen(s)).toList()
-        ..sort((a, b) => a.createdAt.compareTo(b.createdAt)),
-      enabled: settings?.subagentNotifyRunning ?? true,
-    );
-  }
-
-  /// Drives notifications from a subagent record. Only subagents nobody is
-  /// looking at notify; an open chat in the foreground already shows its cards.
-  /// [answeredApproval] is the request the record ended (if any).
-  Future<void> _syncSubagentNotifications(Map<String, dynamic> record, String? answeredApproval) async {
-    if (answeredApproval != null) unawaited(subagentNotifier.cancelApproval(answeredApproval));
-    switch (record['type']) {
-      // Membership changes only: tool events stream far too often to
-      // re-post a notification for, and they never change the set.
-      case 'subagent_started' || 'subagent_status' || 'subagent_queued':
-        await _syncRunningNotification();
-      case 'subagent_finished':
-        final s = subagentStore[(record['subagent'] as Map)['id'] as String? ?? ''];
-        await _syncRunningNotification();
-        if (s != null && _subagentUnseen(s)) {
-          final settings = await _subagentSettings();
-          await subagentNotifier.notifyFinished(
-            s,
-            notifyDone: settings?.subagentNotifyDone ?? true,
-            notifyFailed: settings?.subagentNotifyFailed ?? true,
-          );
-        }
-      case 'subagent_approval_request':
-        final s = subagentStore[record['subagentId'] as String? ?? ''];
-        final ap = s?.approval;
-        if (s != null && ap != null && _subagentUnseen(s)) {
-          final settings = await _subagentSettings();
-          // Still pending after the settings round-trip?
-          if (s.approval?.approvalId != ap.approvalId) return;
-          await subagentNotifier.notifyApproval(s, ap, enabled: settings?.subagentNotifyApproval ?? true);
-        }
-    }
+    unawaited(subagentNotifications.syncRunning());
   }
 
   /// Re-reads the host's background jobs (at boot, and after a reconnect that could not replay what it missed).
@@ -1134,7 +1087,7 @@ class AgentController extends ChangeNotifier {
         final answered = record['type'] == 'subagent_approval_dismiss'
             ? record['approvalId'] as String? ?? before
             : (before != null && before != after ? before : null);
-        unawaited(_syncSubagentNotifications(record, answered));
+        unawaited(subagentNotifications.syncRecord(record, answered));
         _scheduleNotify();
       case 'auth_prompt' || 'auth_event' || 'auth_dismiss':
         modelStore.addAuthRecord(record);
@@ -1348,7 +1301,7 @@ class AgentController extends ChangeNotifier {
       turnStartedAt = null;
     }
     // Another chat may now be on screen: its subagents stop (or start) needing the running notification.
-    if (subagentStore.all.isNotEmpty) unawaited(_syncRunningNotification());
+    if (subagentStore.all.isNotEmpty) unawaited(subagentNotifications.syncRunning());
   }
 
   /// Re-reads session state after something outside the chat changed it (the shell).
