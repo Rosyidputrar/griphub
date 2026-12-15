@@ -76,7 +76,7 @@ class AgentController extends ChangeNotifier {
   // Session state
   final session = SessionStore();
 
-  // Model catalog state (phase 5): still on the controller until ModelStore lands.
+  // Model catalog state; ModelStore is the next extraction.
   ModelInfo? model;
   String thinkingLevel = 'off';
   List<String> thinkingLevels = const ['off'];
@@ -810,7 +810,8 @@ class AgentController extends ChangeNotifier {
   }
 
   /// Fills in the entry id of a user message heard live (the host's echo carries one only when history is read), so a
-  /// rewind or fork names the turn itself. Skipped when the transcript changed meanwhile, and by an older host.
+  /// rewind or fork names the turn itself. Skipped when the session changed, the transcript was reset/
+  /// replaced meanwhile, the user count differs, or the host is older.
   Future<void> _fillEntryIds() async {
     final users = entries.whereType<UserEntry>().toList();
     if (users.isEmpty || users.every((e) => (e.entryId ?? '').isNotEmpty)) return;
