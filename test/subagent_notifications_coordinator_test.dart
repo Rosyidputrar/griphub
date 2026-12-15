@@ -115,6 +115,29 @@ void main() {
     expect(cancelled, contains(SubagentNotifier.runningId), reason: 'turning it off clears the running post');
   });
 
+  test('a failed settings refresh falls back to the defaults without throwing', () async {
+    settings = null;
+    final failing = SubagentNotifications(
+      store: store,
+      sessionFile: () => openFile,
+      sessionId: () => 'chat-1',
+      inBackground: () => false,
+      settings: () => null,
+      // The controller injects a wrapper with the runtime type Future<AppSettings>; this must still
+      // fall back to the defaults on failure.
+      refreshSettings: () => Future<AppSettings>.error(StateError('offline')),
+      notify: (id, title, body, {channel = 'chats', launch, actions = const []}) async {
+        posted.add({'id': id, 'title': title});
+      },
+      cancel: (id) async => cancelled.add(id),
+      translate: (s) => s,
+    );
+    store.applyRecord(started(parent: 'other.jsonl'));
+    await failing.syncRunning();
+    expect(posted.single['title'], 'Subagent running');
+    expect(refreshes, 0, reason: 'this coordinator uses its own failing refresh');
+  });
+
   test('loaded settings are not refreshed again', () async {
     store.applyRecord(started(parent: 'other.jsonl'));
     await notifications.syncRunning();

@@ -38,7 +38,8 @@ class SubagentNotifications {
 
   /// Settings drive the notification toggles. They are loaded at boot, but a record can arrive
   /// first; then they are fetched before deciding.
-  Future<AppSettings?> _settings() async => settings() ?? await refreshSettings().catchError((_) => null);
+  Future<AppSettings?> _settings() async =>
+      settings() ?? await refreshSettings().then<AppSettings?>((s) => s).catchError((_) => null);
 
   /// Keeps the running notification in step with the active subagents nobody is looking at.
   Future<void> syncRunning() async {
