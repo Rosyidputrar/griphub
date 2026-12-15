@@ -15,7 +15,7 @@ void main() {
   var notifications = 0;
 
   Map<String, dynamic> state({Map<String, dynamic>? model, String thinking = 'off'}) => {
-    if (model != null) 'model': model,
+    'model': ?model,
     'thinkingLevel': thinking,
     'thinkingLevels': ['off', 'low', 'high'],
   };
@@ -27,6 +27,7 @@ void main() {
         return [
           {'id': 'plain', 'name': 'Zed', 'configured': false},
           {'id': 'griphub', 'name': 'GripHub', 'configured': true},
+          {'id': 'alpha', 'name': 'alpha', 'configured': true},
         ];
       case 'models':
         return [
@@ -90,7 +91,7 @@ void main() {
 
   test('refresh sorts configured providers first, keeps model order and notifies once', () async {
     await store.refresh();
-    expect(store.providers.map((p) => p.id), ['griphub', 'plain']);
+    expect(store.providers.map((p) => p.id), ['alpha', 'griphub', 'plain'], reason: 'configured first, then name');
     expect(store.models.map((m) => m.id), ['m1', 'm2']);
     expect(notifications, 1);
     expect(calls.map((c) => c.$1), ['providers', 'models']);
@@ -139,17 +140,41 @@ void main() {
 
   test('login/logout save/delete and answerAuth send the expected commands', () async {
     await store.login('griphub', 'token');
-    expect(calls.map((c) => c.$1), containsAllInOrder(['login', 'providers', 'models', 'state']));
+    expect(calls.map((c) => c.$1), containsAllInOrder(['login', 'providers', 'models', 'state', 'set_model']));
+    expect(calls.firstWhere((c) => c.$1 == 'login').$2, {'provider': 'griphub', 'method': 'token'});
+    expect(
+      calls.firstWhere((c) => c.$1 == 'set_model').$2,
+      {'provider': 'griphub', 'model': 'm1'},
+      reason: 'the first available model is selected when the state has none',
+    );
+    expect(notifications, 3, reason: 'refresh + set_model + final');
+
     await store.logout('griphub');
     expect(calls.map((c) => c.$1), containsAllInOrder(['logout', 'providers', 'models', 'state']));
+    expect(calls.firstWhere((c) => c.$1 == 'logout').$2, {'provider': 'griphub'});
+    expect(notifications, 5, reason: 'refresh + final for logout');
+
     await store.saveCustomProvider({'id': 'p1'});
     expect(calls.map((c) => c.$1), containsAllInOrder(['custom_provider_save', 'providers', 'models', 'state']));
+    expect(calls.firstWhere((c) => c.$1 == 'custom_provider_save').$2, {'provider': {'id': 'p1'}});
+    expect(notifications, 8, reason: 'refresh + set_model + final for save');
+
     await store.deleteCustomProvider('p1');
     expect(calls.map((c) => c.$1), containsAllInOrder(['custom_provider_delete', 'providers', 'models', 'state']));
+    expect(calls.firstWhere((c) => c.$1 == 'custom_provider_delete').$2, {'providerId': 'p1'});
+    expect(notifications, 10, reason: 'refresh + final for delete');
+
     store.answerAuth(7, null);
     await Future<void>.delayed(Duration.zero);
     expect(calls.last.$1, 'auth_reply');
     expect(calls.last.$2, {'authId': 7, 'value': null, 'cancel': true});
+  });
+
+  test('dispose closes the auth record stream', () async {
+    final done = store.authRecords.done;
+    store.dispose();
+    await done;
+    expect(store.authRecords.isClosed, isTrue);
   });
 
   test('AgentController delegates model fields and modelLabel', () {
