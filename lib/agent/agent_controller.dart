@@ -19,10 +19,10 @@ import 'offline_queue.dart';
 import 'plan_tracker.dart';
 import 'remote_mode.dart';
 import 'sent_attachments.dart';
-import 'transcript_store.dart';
 import 'subagent_notifications.dart';
 import 'subagents.dart';
 import 'todos.dart';
+import 'transcript_store.dart';
 
 enum BootStatus { starting, ready, failed }
 
@@ -160,6 +160,7 @@ class AgentController extends ChangeNotifier {
   /// Bumped whenever the transcript's structure or a turn's final reply changes, so expensive derived views (the
   /// turn footers) can cache per version instead of rescanning on every streaming frame (PERF-05).
   int get transcriptVersion => transcript.version;
+  set transcriptVersion(int value) => transcript.version = value;
 
   /// Live subagents, mirrored from the host's subagent_* records. They are
   /// never transcript entries: the card list is rendered from here.
@@ -816,9 +817,10 @@ class AgentController extends ChangeNotifier {
     final users = entries.whereType<UserEntry>().toList();
     if (users.isEmpty || users.every((e) => (e.entryId ?? '').isNotEmpty)) return;
     final sid = sessionId;
+    final generation = transcriptVersion;
     try {
       final ids = (await client.call<List>('user_entry_ids')).cast<String>();
-      if (sid != sessionId || ids.length != users.length) return;
+      if (sid != sessionId || generation != transcriptVersion || ids.length != users.length) return;
       for (var i = 0; i < users.length; i++) {
         if ((users[i].entryId ?? '').isEmpty) users[i].entryId = ids[i];
       }
@@ -1189,9 +1191,7 @@ class AgentController extends ChangeNotifier {
         _scheduleNotify();
       // The turn is over: its last reply shows how long it took.
       case 'agent_done' when record['turnMs'] is num && record['retrying'] != true:
-        final last = entries.lastWhere((e) => e is AssistantEntry, orElse: () => NoticeEntry(''));
-        if (last is AssistantEntry) last.turnMs = (record['turnMs'] as num).toInt();
-        transcript.bump();
+        transcript.setLastTurnMs((record['turnMs'] as num).toInt());
         turnStartedAt = null;
         _scheduleNotify();
         // A message heard live has no entry id yet: the host says them now that the turn is saved.
@@ -1273,14 +1273,14 @@ class AgentController extends ChangeNotifier {
           transcript.finishAssistant(message);
         }
       case 'tool_execution_start':
-        tools[e['toolCallId'] as String] = ToolRun(e['toolCallId'] as String);
+        transcript.startTool(e['toolCallId'] as String);
         runningTool = e['toolName'] as String?;
       case 'tool_execution_update':
-        final run = tools.putIfAbsent(e['toolCallId'] as String, () => ToolRun(e['toolCallId'] as String));
+        final run = transcript.tool(e['toolCallId'] as String);
         run.output = contentText((e['partialResult'] as Map?)?['content']);
         run.imageJob = ImageJob.fromDetails((e['partialResult'] as Map?)?['details']) ?? run.imageJob;
       case 'tool_execution_end':
-        final run = tools.putIfAbsent(e['toolCallId'] as String, () => ToolRun(e['toolCallId'] as String));
+        final run = transcript.tool(e['toolCallId'] as String);
         run.output = contentText((e['result'] as Map?)?['content']);
         run.images = contentImageData((e['result'] as Map?)?['content']);
         run.imageJob = ImageJob.fromDetails((e['result'] as Map?)?['details']) ?? run.imageJob;
@@ -1289,13 +1289,10 @@ class AgentController extends ChangeNotifier {
         runningTool = null;
       // The older turns are being summarized; the line it adds runs a clock until compaction_end says how it went.
       case 'compaction_start':
-        transcript.entries.add(
-          CompactionEntry(
-            startedAt: clock(),
-            limit: e['reason'] == 'limit' ? (e['limit'] as num?)?.toInt() : null,
-          ),
-        );
-        transcript.bump();
+        transcript.addEntry(CompactionEntry(
+          startedAt: clock(),
+          limit: e['reason'] == 'limit' ? (e['limit'] as num?)?.toInt() : null,
+        ));
       case 'compaction_end':
         final c = entries.whereType<CompactionEntry>().where((c) => c.running).lastOrNull;
         if (c != null) {
@@ -1320,19 +1317,15 @@ class AgentController extends ChangeNotifier {
     _scheduleNotify();
   }
 
-  /// Attachments queued by the composer for the next user message the
-  /// host echoes. The echo may arrive before the send call returns, so the
-  /// composer queues first and retracts on refusal; the queue drains in
-  /// transcript order, so rapid sends still line up. Cleared with the
-  /// transcript on session switch, rewind and fork.
-  /// Queues [files] to ride along with the next echoed user message.
+  /// Queues [files] to ride along with the next echoed user message: the echo may arrive before
+  /// the send call returns, so the composer queues first and retracts on refusal; the queue drains
+  /// in transcript order, so rapid sends still line up. Cleared with the transcript on switch/rewind/fork.
   void queueSentAttachments(List<SentAttachment> files) => transcript.queueAttachments(files);
 
   /// Drops a queued batch that never reached the transcript (refused send).
   void retractSentAttachments(List<SentAttachment> files) => transcript.retractAttachments(files);
 
   /// Adds a saved message as history would (for widget tests and goldens).
-  @visibleForTesting
   @visibleForTesting
   void addHistoryMessage(Map<String, dynamic> m) => transcript.addMessage(m, fromHistory: true);
 
@@ -1357,7 +1350,6 @@ class AgentController extends ChangeNotifier {
     return (entries: entries, tools: tools);
   }
 
-  /// The credits of a host cost estimate (`griphubCost`), or null.
   void _applyDelta(Map<String, dynamic> d) => transcript.applyDelta(d);
 
   void _addNotice(String text, {bool error = false}) => transcript.addNotice(text, error: error);

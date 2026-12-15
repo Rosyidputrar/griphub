@@ -23,6 +23,10 @@ void main() {
   tearDown(() => root.deleteSync(recursive: true));
 
   test('history adds users, assistants, tools and notices; the version moves', () {
+    final before = store.version;
+    store.addMessage({'role': 'user', 'content': 'hello'}, fromHistory: true);
+    expect(store.version, before + 1);
+    expect(store.entries.whereType<UserEntry>().single.text, 'hello');
     TranscriptStore.addSavedMessage(
       {
         'role': 'user',
@@ -54,14 +58,15 @@ void main() {
       store.entries,
       store.tools,
     );
-    expect(store.entries.whereType<UserEntry>().single.text, 'hello');
     expect(store.tools['t1']?.output, 'output');
     expect(store.tools['t1']?.status, ToolStatus.done);
     expect(store.entries.whereType<NoticeEntry>().single.text, contains('ls'));
   });
 
   test('a live assistant streams deltas and is finished by the final message', () {
+    final before = store.version;
     store.addMessage({'role': 'assistant', 'content': const []});
+    expect(store.version, before + 1);
     final entry = store.entries.single as AssistantEntry;
     expect(entry.streaming, isTrue);
     store.applyDelta({'type': 'text_start', 'contentIndex': 0});
@@ -69,14 +74,29 @@ void main() {
     store.applyDelta({'type': 'text_delta', 'contentIndex': 0, 'delta': 'lo'});
     store.applyDelta({'type': 'text_end', 'contentIndex': 0, 'content': 'Hello'});
     expect(entry.block(0, BlockKind.text).text, 'Hello');
+    final beforeFinish = store.version;
     store.finishAssistant({
       'role': 'assistant',
       'content': [
         {'type': 'text', 'text': 'Hello'},
       ],
     });
+    expect(store.version, beforeFinish + 1);
     expect(entry.streaming, isFalse);
     expect(entry.orderedBlocks.single.text, 'Hello');
+  });
+
+  test('a message_end without a message_start falls back to the last streaming entry', () {
+    final entry = AssistantEntry()..streaming = true;
+    store.entries.add(entry);
+    store.finishAssistant({
+      'role': 'assistant',
+      'content': [
+        {'type': 'text', 'text': 'late'},
+      ],
+    });
+    expect(entry.streaming, isFalse);
+    expect(entry.orderedBlocks.single.text, 'late');
   });
 
   test('pending attachments ride the next user messages in order', () {
@@ -107,6 +127,17 @@ void main() {
     expect(store.tools, isEmpty);
     expect(store.lastAssistant(), isNull);
     expect(store.version, greaterThan(version));
+  });
+
+  test('a non-message entry and the turn duration bump the version', () {
+    final before = store.version;
+    store.addEntry(NoticeEntry('compaction'));
+    expect(store.version, before + 1);
+    final assistant = AssistantEntry()..streaming = false;
+    store.entries.add(assistant);
+    store.setLastTurnMs(123);
+    expect(assistant.turnMs, 123);
+    expect(store.version, before + 2);
   });
 
   test('summarized-turns parsing uses the same saved-message rules', () {

@@ -27,6 +27,29 @@ class TranscriptStore {
 
   void clearStreaming() => _streaming = null;
 
+  /// Starts a tool run (a live event) or returns the one already started.
+  ToolRun startTool(String id) {
+    final run = ToolRun(id);
+    tools[id] = run;
+    return run;
+  }
+
+  /// The tool run for [id], making one if the event arrived without a start.
+  ToolRun tool(String id) => tools.putIfAbsent(id, () => ToolRun(id));
+
+  /// Adds a transcript entry that is not a host message (the compaction line) and bumps the version.
+  void addEntry(ChatEntry entry) {
+    entries.add(entry);
+    version++;
+  }
+
+  /// Puts the host's turn duration on the last assistant entry and bumps the version.
+  void setLastTurnMs(int ms) {
+    final last = entries.lastWhere((e) => e is AssistantEntry, orElse: () => NoticeEntry(''));
+    if (last is AssistantEntry) last.turnMs = ms;
+    version++;
+  }
+
   void queueAttachments(List<SentAttachment> files) {
     if (files.isNotEmpty) _pendingAttachments.add(files);
   }
