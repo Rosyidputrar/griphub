@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -9,6 +8,7 @@ import 'agent_client.dart';
 import 'agent_fs.dart';
 import 'chat_events.dart';
 import 'chat_history.dart';
+import 'chat_rewind.dart';
 import 'clock.dart';
 import 'conversation_sender.dart';
 import 'drafts.dart';
@@ -16,6 +16,7 @@ import 'features.dart';
 import 'follow_up_queue.dart';
 import 'host_records.dart';
 import 'integrations.dart';
+import 'job_coordinator.dart';
 import 'jobs.dart';
 import 'memory_store.dart';
 import 'model_store.dart';
@@ -32,17 +33,13 @@ import 'subagent_notifications_coordinator.dart';
 import 'subagents.dart';
 import 'todos.dart';
 import 'transcript_store.dart';
+import 'vision_service.dart';
 
 export 'agent_boot.dart' show BootStatus;
+export 'vision_service.dart' show ScanNeedsConsent;
 
 /// App-wide agent state: boot, the active session's transcript rebuilt from
 /// pi's event stream, and model/provider selection.
-/// A scan waits for the user's yes to a paid reading ("ask first" in Settings → Vision translator).
-class ScanNeedsConsent implements Exception {
-  ScanNeedsConsent(this.ask);
-  final VisionAsk ask;
-}
-
 class AgentController extends ChangeNotifier {
   AgentController(this.client) : features = Features(client) {
     _records = client.records.listen(_onRecord);
@@ -133,47 +130,25 @@ class AgentController extends ChangeNotifier {
   set routingLog(List<RoutingDecision> value) => session.routingLog = value;
   Set<int> get autoRoutedTurns => session.autoRoutedTurns;
 
-  /// Who asks whether a vision model may read a picture for this chat ("ask first" in Settings → Vision translator):
-  /// every chat screen on screen adds itself and removes itself when it goes, and the newest one asks. A stack, not
-  /// one slot: the panel's chat and the app's (kept underneath) are both alive, and the one that closes must not take
-  /// the other's question away.
-  final _visionConfirmers = <Future<bool> Function(VisionAsk ask)>[];
+  /// Scanning a document, the vision consent stack and verification output.
+  late final vision = VisionService(
+    call: (type, args) => client.call<Object?>(type, args),
+    addNotice: (text, {error = false}) => _addNotice(text, error: error),
+    translate: (text) => translate(text),
+  );
 
-  void addVisionConfirmer(Future<bool> Function(VisionAsk ask) ask) => _visionConfirmers.add(ask);
+  void addVisionConfirmer(Future<bool> Function(VisionAsk ask) ask) => vision.addConfirmer(ask);
 
-  void removeVisionConfirmer(Future<bool> Function(VisionAsk ask) ask) => _visionConfirmers.remove(ask);
-
-  static VisionAsk? _visionAsk(Object? r) =>
-      r is Map && r['visionConsent'] is Map ? VisionAsk((r['visionConsent'] as Map).cast<String, dynamic>()) : null;
-
-  /// Nobody to ask (no chat on screen): the message is not sent, and the chat says why instead of nothing happening.
-  Future<bool> _confirmVision(VisionAsk ask) async {
-    if (_visionConfirmers.isEmpty) {
-      _addNotice(translate('The picture was not sent: open the chat to allow a vision model to read it.'), error: true);
-      return false;
-    }
-    return _visionConfirmers.last(ask);
-  }
+  void removeVisionConfirmer(Future<bool> Function(VisionAsk ask) ask) => vision.removeConfirmer(ask);
 
   /// A photographed document read into text by a vision model through the router (Fitur 4); null when nothing was read.
   /// With "ask first" in Settings and no yes in this chat yet, throws [ScanNeedsConsent]: the caller asks, then calls
   /// again with [consent].
-  Future<({String text, String name, double? credits})?> scanDocument(File photo, {bool consent = false}) async {
-    final bytes = await photo.readAsBytes();
-    final lower = photo.path.toLowerCase();
-    final mime = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
-    final r = (await client.call<Map>('scan_document', {
-      'image': {'type': 'image', 'data': base64Encode(bytes), 'mimeType': mime},
-      if (consent) 'visionConsent': true,
-    })).cast<String, dynamic>();
-    if (_visionAsk(r) case final ask?) throw ScanNeedsConsent(ask);
-    final text = r['text'] as String? ?? '';
-    return text.trim().isEmpty ? null : (text: text, name: r['name'] as String? ?? '', credits: (r['credits'] as num?)?.toDouble());
-  }
+  Future<({String text, String name, double? credits})?> scanDocument(File photo, {bool consent = false}) =>
+      vision.scanDocument(photo, consent: consent);
 
   /// The whole output of a verification run.
-  Future<String> verifyOutput(String id) async =>
-      ((await client.call<Map>('verify_output', {'outputId': id}))['output'] as String?) ?? '';
+  Future<String> verifyOutput(String id) => vision.verifyOutput(id);
 
   /// The open chat's entries, tools, streaming message and pending attachments.
   late final transcript = TranscriptStore(sessionId: () => sessionId, notify: notifyListeners);
@@ -198,9 +173,18 @@ class AgentController extends ChangeNotifier {
   /// as a [JobEntry].
   final jobStore = JobStore();
 
+  /// The host's background jobs and their two commands.
+  late final jobs = JobCoordinator(
+    call: (type, args) => client.call<Object?>(type, args),
+    store: jobStore,
+    features: features,
+    notify: notifyListeners,
+  );
+
   /// Whether the host's job list was read at least once: until then, a card without a job is just not loaded yet, not
   /// a job the host lost (it forgets them when it restarts).
-  bool jobsLoaded = false;
+  bool get jobsLoaded => jobs.loaded;
+  set jobsLoaded(bool value) => jobs.loaded = value;
 
   /// The UI language for texts the controller produces (notifications). The
   /// app sets it to `tr`; tests and the default keep English.
@@ -242,21 +226,10 @@ class AgentController extends ChangeNotifier {
   }
 
   /// Re-reads the host's background jobs (at boot, and after a reconnect that could not replay what it missed).
-  /// All chats' jobs on purpose: the store draws other chats' cards after a switch, and the keep-alive counts every
-  /// running job on the host. The host caps what it keeps per chat, so this list stays small.
-  Future<void> refreshJobs() async {
-    final list = await client.call<List>('job_list');
-    jobStore.replaceAll(list.whereType<Map>().map((m) => m.cast<String, dynamic>()));
-    jobsLoaded = true;
-    features.setJobsRunning(jobStore.running);
-    notifyListeners();
-  }
+  Future<void> refreshJobs() => jobs.refresh();
 
   /// Stops a background job; its chat is then told it was stopped.
-  Future<void> stopJob(String id) async {
-    jobStore.apply((await client.call<Map>('job_stop', {'jobId': id})).cast<String, dynamic>());
-    notifyListeners();
-  }
+  Future<void> stopJob(String id) => jobs.stop(id);
 
   /// Re-reads the host's live subagents (after a reconnect or restart of the app side).
   Future<void> refreshSubagents() => subagentOps.refresh();
@@ -397,8 +370,8 @@ class AgentController extends ChangeNotifier {
     call: (type, args) => client.call<Object?>(type, args),
     offline: offline,
     sendLocked: () => sendLocked,
-    visionAsk: _visionAsk,
-    confirmVision: _confirmVision,
+    visionAsk: VisionService.askFrom,
+    confirmVision: vision.confirm,
     addNotice: (text, error) => _addNotice(text, error: error),
     queueAttachments: queueSentAttachments,
     retractAttachments: retractSentAttachments,
@@ -450,7 +423,7 @@ class AgentController extends ChangeNotifier {
   bool get working => busy || subagentStore.all.any((s) => s.isActive) || features.runs.any((r) => r.active);
 
   /// The host refuses to switch chats mid-turn with this message (host.ts BUSY_SWITCH).
-  static const busySwitchError = 'The agent is still working in this chat. Stop it before switching chats.';
+  static const busySwitchError = ChatRewind.busySwitchError;
 
   /// How long Stop and switch waits for the running turn to end (a stuck tool gets this long).
   @visibleForTesting
@@ -490,6 +463,19 @@ class AgentController extends ChangeNotifier {
     loadMemoryDecisions: () => _loadMemoryDecisions(),
     notify: notifyListeners,
   );
+
+  /// Editing a message and forking before one, one rewind at a time.
+  late final rewind = ChatRewind(
+    call: (type, args) => client.call<Object?>(type, args),
+    switching: () => switchingTo != null,
+    switchTo: _switch,
+    applyState: _applyState,
+    loadHistory: loadHistory,
+    notify: notifyListeners,
+  );
+
+  /// The message an edit or fork is working on while one runs; null between rewinds.
+  String? get rewinding => rewind.rewinding;
 
   /// Another chat shown read-only while the open chat (the one at work) works; null when the open chat is shown.
   ChatView? get viewing => navigator.viewing;
@@ -703,42 +689,11 @@ class AgentController extends ChangeNotifier {
     return first.length > 48 ? '${first.substring(0, 47)}…' : (first.isEmpty ? 'GripHub AI Agent' : first);
   }
 
-  /// The message an edit or fork is working on (its entry id, or `''` for a fork of the whole chat), while one runs.
-  /// The chat dims that message and shows a spinner on it; another edit or fork waits for this one.
-  String? rewinding;
-
-  /// Runs one edit or fork at a time. Throws [AgentError] when one is already running.
-  Future<String> _rewind(String? entryId, Future<String> Function() go) async {
-    if (rewinding != null || switchingTo != null) throw AgentError('Wait for the chat to finish updating.');
-    rewinding = entryId ?? '';
-    notifyListeners();
-    try {
-      return await go();
-    } finally {
-      rewinding = null;
-      notifyListeners();
-    }
-  }
-
   /// Rewinds to just before a user message; returns its text for editing.
-  Future<String> editMessage(String entryId) => _rewind(entryId, () async {
-    final r = await client.call<Map>('edit_message', {'entryId': entryId});
-    await loadHistory();
-    return r['text'] as String? ?? '';
-  });
+  Future<String> editMessage(String entryId) => rewind.edit(entryId);
 
   /// Copies this chat into a new one, rewound to just before [entryId].
-  Future<String> forkAt(String? entryId) => _rewind(entryId, () async {
-    String text = '';
-    final switched = await _switch('fork:${entryId ?? ''}', () async {
-      final r = (await client.call<Map>('fork_session', {'entryId': ?entryId})).cast<String, dynamic>();
-      _applyState(r);
-      await loadHistory();
-      text = r['text'] as String? ?? '';
-    });
-    if (!switched) throw AgentError(busySwitchError);
-    return text;
-  });
+  Future<String> forkAt(String? entryId) => rewind.fork(entryId);
 
   Future<void> setThinking(String level) => modelStore.setThinking(level);
 
