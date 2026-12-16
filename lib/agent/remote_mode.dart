@@ -57,6 +57,11 @@ class RemoteMode extends ChangeNotifier {
   Directory? phoneCache;
 
   PortForwards? _forwards;
+  bool _disposed = false;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
 
   /// The ports of the server that are reachable from this phone while the server is in use.
   PortForwards? get forwards {
@@ -127,7 +132,7 @@ class RemoteMode extends ChangeNotifier {
     store.vault ??= const KeystoreBackupKeyVault();
     profile = store.load();
     _apply();
-    notifyListeners();
+    _notify();
     // Opens the sealed backup key (and moves a key an older version left in plaintext into the Keystore).
     unawaited(unlockBackupKey());
   }
@@ -149,7 +154,7 @@ class RemoteMode extends ChangeNotifier {
       // true` back in after `use`.
       if (p == null || !identical(profile, before)) return;
       profile = p;
-      notifyListeners();
+      _notify();
     } catch (_) {
       // Keep the profile without its backup key: restoring and pulling need it, the chat does not.
     }
@@ -220,7 +225,7 @@ class RemoteMode extends ChangeNotifier {
     store!.save(saved).ignore(); // no key yet: written before this returns, so the next line still sees it
     profile = saved;
     _apply();
-    notifyListeners();
+    _notify();
     if (wasActive) unawaited(restart());
     return saved;
   }
@@ -287,7 +292,7 @@ class RemoteMode extends ChangeNotifier {
     _offerRestore = !server && profile!.hasBackupKey && localBackups().isNotEmpty;
     profile = await store!.save(profile!.copyWith(active: server));
     _apply();
-    notifyListeners();
+    _notify();
     await restart();
   }
 
@@ -333,7 +338,7 @@ class RemoteMode extends ChangeNotifier {
   Future<Map<String, dynamic>?> refreshAutoBackup() async {
     if (!active) return null;
     autoBackup = (await client.call<Map>('auto_backup_status')).cast<String, dynamic>();
-    notifyListeners();
+    _notify();
     return autoBackup;
   }
 
@@ -352,7 +357,7 @@ class RemoteMode extends ChangeNotifier {
       }
     }
     autoBackup = (await client.call<Map>('auto_backup_configure', {'key': key})).cast<String, dynamic>();
-    notifyListeners();
+    _notify();
     if (on) unawaited(backupNow().catchError((_) => null));
   }
 
@@ -372,7 +377,7 @@ class RemoteMode extends ChangeNotifier {
   Future<File?> backupNow({bool force = false}) async {
     autoBackup = (await client.call<Map>('auto_backup_now', {'force': force})).cast<String, dynamic>()
       ..remove('made');
-    notifyListeners();
+    _notify();
     return pullLatestBackup();
   }
 
@@ -381,7 +386,7 @@ class RemoteMode extends ChangeNotifier {
 
   /// Fetches the server's newest backup to this phone unless it is already here; keeps the newest few. Returns it.
   Future<File?> pullLatestBackup({Progress? onProgress, CancelToken? cancel}) {
-    if (!active) return Future.value(null);
+    if (_disposed || !active) return Future.value(null);
     return _pull ??= _pullLatest(onProgress: onProgress, cancel: cancel).whenComplete(() => _pull = null);
   }
 
@@ -397,7 +402,7 @@ class RemoteMode extends ChangeNotifier {
     if (target.existsSync() && (snapshot || target.lengthSync() == (latest['size'] as num?)?.toInt())) return target;
     pullingBackup = true;
     backupPullError = null;
-    notifyListeners();
+    _notify();
     try {
       if (snapshot) {
         final sync = BackupSync(client.call, backupsDir, waitOnline: client.whenConnected);
@@ -427,18 +432,18 @@ class RemoteMode extends ChangeNotifier {
       rethrow;
     } finally {
       pullingBackup = false;
-      notifyListeners();
+      _notify();
     }
   }
 
   /// While the server is in use: fetch its newest backup soon after connecting, then every hour the app is open.
   void startBackupPulls() {
     _pullTimer?.cancel();
-    if (!active || profile?.hasBackupKey != true) return;
+    if (_disposed || !active || profile?.hasBackupKey != true) return;
     Future<void> pull() => pullLatestBackup().then((_) {}, onError: (_) {});
     _pullTimer = Timer.periodic(const Duration(hours: 1), (_) => pull());
     Future<void>.delayed(const Duration(seconds: 15), () {
-      if (active) pull();
+      if (!_disposed && active) pull();
     });
   }
 
@@ -473,8 +478,19 @@ class RemoteMode extends ChangeNotifier {
       ..remove()
       ..forgetKey();
     _apply();
-    notifyListeners();
+    _notify();
     if (wasActive) await restart();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _pullTimer?.cancel();
+    final f = _forwards;
+    _forwards = null;
+    if (f != null) unawaited(f.closeAll());
+    super.dispose();
   }
 
   void _apply() {

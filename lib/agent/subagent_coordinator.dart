@@ -104,7 +104,4 @@ class SubagentCoordinator {
     'subagent_approval_reply',
     {'subagentId': id, 'approvalId': approvalId, 'allow': allow, 'always': always, 'key': ?key},
   );
-
-  /// The running notification follows the active subagents nobody is looking at.
-  Future<void> syncRunning() => notifications.syncRunning();
 }

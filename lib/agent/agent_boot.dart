@@ -46,6 +46,7 @@ class AgentBoot {
   /// One boot at a time: a second "Try again" during the first joins it instead of racing its start (and its
   /// `ready`) and leaving one of the two waiting out the timeout.
   Future<void> boot() {
+    if (_disposed) return Future.value();
     final running = _booting;
     if (running != null) return running;
     final done = _boot();
@@ -57,12 +58,15 @@ class AgentBoot {
   }
 
   Future<void> _boot() async {
+    if (_disposed) return;
     status = BootStatus.starting;
     bootError = null;
     notify();
     try {
       await client.start();
+      if (_disposed) return;
       info = await client.call<Map<String, dynamic>>('hello');
+      if (_disposed) return;
       applyState(info);
       // Home can appear now: the transcript and the model list load while it is on screen (PERF-06). A long chat no
       // longer holds the first frame, and its pictures stay encoded until a card shows them (PERF-02).
@@ -71,6 +75,7 @@ class AgentBoot {
       notify();
       await onReady();
     } catch (e) {
+      if (_disposed) return;
       status = BootStatus.failed;
       bootFailures++;
       final tail = client.stderrTail;
@@ -79,10 +84,12 @@ class AgentBoot {
         if (tail.isNotEmpty) tail.skip(tail.length > 20 ? tail.length - 20 : 0).join('\n'),
       ].join('\n\n');
     }
+    if (_disposed) return;
     notify();
   }
 
   Future<void> restart() async {
+    if (_disposed) return;
     status = BootStatus.starting;
     notify();
     await client.stop();
@@ -91,6 +98,7 @@ class AgentBoot {
   }
 
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     bootStatus.dispose();
   }

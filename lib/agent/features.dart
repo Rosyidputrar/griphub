@@ -251,10 +251,11 @@ class SlashCommand {
 /// dev servers, run updates) are kept here for the UI to watch.
 class Features extends ChangeNotifier {
   Features(this.client) {
-    client.records.listen(_onRecord);
+    _records = client.records.listen(_onRecord);
   }
 
   final AgentClient client;
+  late final StreamSubscription<Map<String, dynamic>> _records;
   final _taskLines = StreamController<Map<String, dynamic>>.broadcast();
   int _nextTask = 1;
 
@@ -623,6 +624,7 @@ class Features extends ChangeNotifier {
 
   @override
   void dispose() {
+    _records.cancel();
     _taskLines.close();
     done.close();
     runFinished.close();

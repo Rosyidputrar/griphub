@@ -1,4 +1,6 @@
 // ARS-03 phase 10: the boot lifecycle and its status notifier, without a controller.
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/agent/agent_boot.dart';
 import 'package:griphub_agent/agent/agent_client.dart';
@@ -70,5 +72,29 @@ void main() {
     expect(backend.starts, 2);
     expect(boot.status, BootStatus.ready);
     expect(ready, 2);
+  });
+  test('dispose during a slow boot aborts it without loading the rest', () async {
+    final gate = Completer<Object?>();
+    var loaded = 0;
+    final slow = AgentBoot(
+      client: AgentClient(
+        backend: FakeBackend()
+          ..onCommand = (c) => switch (c['type']) {
+            'hello' => gate.future,
+            _ => <String, dynamic>{},
+          },
+      ),
+      applyState: (_) {},
+      notify: () {},
+      onReady: () async => loaded++,
+    );
+    final running = slow.boot();
+    await Future<void>.delayed(Duration.zero);
+    slow.dispose();
+    gate.complete({'sessionId': 'late'});
+
+    await running;
+    expect(loaded, 0);
+    await slow.client.stop();
   });
 }

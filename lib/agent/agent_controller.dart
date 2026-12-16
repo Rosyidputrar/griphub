@@ -47,6 +47,7 @@ class AgentController extends ChangeNotifier {
 
   final AgentClient client;
   StreamSubscription<Map<String, dynamic>>? _records;
+  bool _disposed = false;
   late final integrations = Integrations(client);
 
   /// Made with the controller, not on first use: it keeps approvals and runs from the host's records, and one that
@@ -68,7 +69,7 @@ class AgentController extends ChangeNotifier {
   late final lifecycle = AgentBoot(
     client: client,
     applyState: _applyState,
-    notify: notifyListeners,
+    notify: _notify,
     onReady: _afterBootReady,
   );
 
@@ -92,7 +93,7 @@ class AgentController extends ChangeNotifier {
   late final modelStore = ModelStore(
     call: (type, args) => client.call<Object?>(type, args),
     applyState: (state) async => _applyState(state),
-    notify: notifyListeners,
+    notify: _notify,
   );
 
   ModelInfo? get model => modelStore.model;
@@ -151,7 +152,7 @@ class AgentController extends ChangeNotifier {
   Future<String> verifyOutput(String id) => vision.verifyOutput(id);
 
   /// The open chat's entries, tools, streaming message and pending attachments.
-  late final transcript = TranscriptStore(sessionId: () => sessionId, notify: notifyListeners);
+  late final transcript = TranscriptStore(sessionId: () => sessionId, notify: _notify);
 
   List<ChatEntry> get entries => transcript.entries;
   Map<String, ToolRun> get tools => transcript.tools;
@@ -178,7 +179,7 @@ class AgentController extends ChangeNotifier {
     call: (type, args) => client.call<Object?>(type, args),
     store: jobStore,
     features: features,
-    notify: notifyListeners,
+    notify: _notify,
   );
 
   /// Whether the host's job list was read at least once: until then, a card without a job is just not loaded yet, not
@@ -210,7 +211,7 @@ class AgentController extends ChangeNotifier {
     features: features,
     sessionId: () => sessionId,
     sessionFile: () => sessionFile,
-    notify: notifyListeners,
+    notify: _notify,
   );
 
   /// Set by the home shell from the app lifecycle. While the app is in the
@@ -264,7 +265,7 @@ class AgentController extends ChangeNotifier {
       await restoreApprovals();
       await features.refreshRuns().catchError((_) {});
       unawaited(integrations.refresh().catchError((_) {}));
-      notifyListeners();
+      _notify();
       unawaited(flushOffline());
     } catch (_) {
       // Dropped again before it finished: the next reconnect asks again.
@@ -303,7 +304,7 @@ class AgentController extends ChangeNotifier {
     entries: () => entries,
     tools: () => tools,
     sessionId: () => sessionId,
-    notify: notifyListeners,
+    notify: _notify,
   );
 
   /// The agent's plan for the chat (see [currentPlan]), worked out once per change rather than on
@@ -393,7 +394,7 @@ class AgentController extends ChangeNotifier {
   late final offline = OfflineQueue(
     transport: AgentClientOfflineTransport(client),
     sessionId: () => sessionId,
-    notify: notifyListeners,
+    notify: _notify,
     queueAttachments: queueSentAttachments,
     noteQueued: followUps.rememberQueued,
     retractAttachments: retractSentAttachments,
@@ -439,7 +440,7 @@ class AgentController extends ChangeNotifier {
     sessionFile: () => sessionFile,
     chatTitle: () => chatTitle,
     busy: () => busy,
-    notify: notifyListeners,
+    notify: _notify,
     applyState: _applyState,
     resetTranscript: _resetTranscript,
     loadHistory: loadHistory,
@@ -461,7 +462,7 @@ class AgentController extends ChangeNotifier {
     applyQueue: followUps.apply,
     loadRoutingLog: _loadRoutingLog,
     loadMemoryDecisions: () => _loadMemoryDecisions(),
-    notify: notifyListeners,
+    notify: _notify,
   );
 
   /// Editing a message and forking before one, one rewind at a time.
@@ -471,7 +472,7 @@ class AgentController extends ChangeNotifier {
     switchTo: _switch,
     applyState: _applyState,
     loadHistory: loadHistory,
-    notify: notifyListeners,
+    notify: _notify,
   );
 
   /// The message an edit or fork is working on while one runs; null between rewinds.
@@ -548,7 +549,7 @@ class AgentController extends ChangeNotifier {
   /// Memory proposals, decisions and the memory screens' host calls.
   late final memory = MemoryStore(
     call: (type, args) => client.call<Object?>(type, args),
-    notify: notifyListeners,
+    notify: _notify,
   );
 
   /// The agent's memory proposals by id, as decided so far (their cards show Save / Edit / Refuse until then).
@@ -598,7 +599,7 @@ class AgentController extends ChangeNotifier {
   /// Turns "Otomatis (Pintar)" on or off for the open chat. Picking a model by hand ([setModel]) also turns it off.
   Future<void> setSmartRouter(bool on) async {
     _applyState(await client.call<Map<String, dynamic>>('smart_router_set', {'on': on}));
-    notifyListeners();
+    _notify();
   }
 
   // -------------------------------------------------------------------------
@@ -612,18 +613,18 @@ class AgentController extends ChangeNotifier {
   Future<void> setApprovalMode(String mode) async {
     await integrations.updateSettings({'approvalMode': mode});
     approvalMode = mode;
-    notifyListeners();
+    _notify();
   }
 
   Future<void> setPlanMode(bool on) async {
     _applyState(await client.call<Map<String, dynamic>>('plan_mode', {'on': on}));
-    notifyListeners();
+    _notify();
   }
 
   /// Leaves plan mode and tells the agent to carry out its plan.
   Future<void> approvePlan([String? text]) async {
     _applyState(await client.call<Map<String, dynamic>>('plan_approve', {'text': ?text}));
-    notifyListeners();
+    _notify();
   }
 
   /// Sends with images (base64) attached; files are referenced by path in [text].
@@ -644,7 +645,7 @@ class AgentController extends ChangeNotifier {
   late final followUps = FollowUpQueue(
     call: (type, args) => client.call<Object?>(type, args),
     sessionId: () => sessionId,
-    notify: notifyListeners,
+    notify: _notify,
     retractAttachments: retractSentAttachments,
     addNotice: (text) => _addNotice(text),
   );
@@ -666,7 +667,7 @@ class AgentController extends ChangeNotifier {
     final v = viewing;
     if (v == null || v.isNew || v.retryWhenFree) return;
     v.retryWhenFree = true;
-    notifyListeners();
+    _notify();
   }
 
   /// Whether the transcript ends in an error the user could retry.
@@ -747,7 +748,7 @@ class AgentController extends ChangeNotifier {
     setTurnDone: () => turnStartedAt = null,
     translate: (text) => translate(text),
     scheduleNotify: _scheduleNotify,
-    notify: notifyListeners,
+    notify: _notify,
     addNotice: _addNotice,
     applyState: _applyState,
     setVerifying: (command) => verifying = command,
@@ -767,7 +768,10 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Event handling
 
-  void _onRecord(Map<String, dynamic> record) => hostRecords.apply(record);
+  void _onRecord(Map<String, dynamic> record) {
+    if (_disposed) return;
+    hostRecords.apply(record);
+  }
 
   /// Queues [files] to ride along with the next echoed user message: the echo may arrive before
   /// the send call returns, so the composer queues first and retracts on refusal; the queue drains
@@ -798,7 +802,7 @@ class AgentController extends ChangeNotifier {
     status = BootStatus.failed;
     bootError = 'The agent process stopped (code $code).\n\n${client.stderrTail.join('\n')}';
     _setBusy(false);
-    notifyListeners();
+    _notify();
   }
 
   void _addNotice(String text, {bool error = false}) => transcript.addNotice(text, error: error);
@@ -849,30 +853,39 @@ class AgentController extends ChangeNotifier {
   /// Re-reads session state after something outside the chat changed it (the shell).
   Future<void> refreshState() async {
     _applyState(await client.call<Map<String, dynamic>>('state'));
-    notifyListeners();
+    _notify();
   }
 
   Future<void> _refreshStateQuietly() async {
     try {
       _applyState(await client.call<Map<String, dynamic>>('state'));
-      notifyListeners();
+      _notify();
     } catch (_) {}
+  }
+
+  /// Notifies the UI unless the controller is already gone (a late reply or record).
+  void _notify() {
+    if (!_disposed) notifyListeners();
   }
 
   /// Coalesces streaming updates to roughly one rebuild per frame.
   void _scheduleNotify() {
     if (_notifyTimer?.isActive ?? false) return;
-    _notifyTimer = Timer(const Duration(milliseconds: 32), notifyListeners);
+    _notifyTimer = Timer(const Duration(milliseconds: 32), _notify);
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _records?.cancel();
     _records = null;
     lifecycle.dispose();
     _notifyTimer?.cancel();
     modelStore.dispose();
     navigator.dispose();
+    features.dispose();
+    integrations.dispose();
+    remote.dispose();
     super.dispose();
   }
 }

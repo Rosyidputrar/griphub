@@ -307,7 +307,7 @@ typedef GithubDeviceFlow = ({String deviceCode, String userCode, String verifica
 
 class Integrations extends ChangeNotifier {
   Integrations(this.client) {
-    client.records.listen((r) {
+    _records = client.records.listen((r) {
       if (r['type'] == 'task') _taskLines.add(r);
       // The host changed the accounts on its own (a GitHub sign-in expired).
       if (r['type'] == 'integrations' && r['summary'] is Map) _apply(r['summary']);
@@ -322,6 +322,7 @@ class Integrations extends ChangeNotifier {
   }
 
   final AgentClient client;
+  late final StreamSubscription<Map<String, dynamic>> _records;
   final _taskLines = StreamController<Map<String, dynamic>>.broadcast();
   int _nextTask = 1;
 
@@ -689,6 +690,7 @@ class Integrations extends ChangeNotifier {
 
   @override
   void dispose() {
+    _records.cancel();
     _taskLines.close();
     super.dispose();
   }

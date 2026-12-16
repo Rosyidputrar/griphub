@@ -133,7 +133,9 @@ class ModelStore {
   }
 
   /// A live auth record from the host (prompt, event or dismissal).
-  void addAuthRecord(Map<String, dynamic> record) => authRecords.add(record);
+  void addAuthRecord(Map<String, dynamic> record) {
+    if (!authRecords.isClosed) authRecords.add(record);
+  }
 
   void dispose() => authRecords.close();
 }

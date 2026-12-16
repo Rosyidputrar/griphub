@@ -94,4 +94,20 @@ void main() {
     await agent.openSession('b.jsonl');
     expect(agent.queuedPrompts, isEmpty);
   });
+  test('late collaborators after dispose do not touch a closed controller', () async {
+    await boot();
+    agent.dispose();
+
+    expect(() => agent.lifecycle.status = BootStatus.ready, returnsNormally);
+    expect(() => agent.transcript.addNotice('late'), returnsNormally);
+    expect(() => agent.modelStore.addAuthRecord({'type': 'auth_event'}), returnsNormally);
+
+    backend.say({'type': 'dev_server', 'port': 3000, 'url': 'http://127.0.0.1:3000'});
+    backend.say({
+      'type': 'sync',
+      'status': {'running': true},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(agent.features.devServers, isEmpty, reason: 'Features stopped listening');
+  });
 }
