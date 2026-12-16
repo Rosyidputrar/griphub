@@ -49,11 +49,16 @@ class AgentController extends ChangeNotifier {
   /// arrived before anything looked at it would be lost.
   final Features features;
 
-  /// The server agent, when the user set one up (server_agent.md). The phone's own agent otherwise.
-  late final remote = RemoteMode(this);
-
   /// The files the agent works on: this phone's, or the server's over the link ([RemoteMode] sets it).
   AgentFs fs = const LocalFs();
+
+  /// The server agent, when the user set one up (server_agent.md). The phone's own agent otherwise.
+  late final remote = RemoteMode(
+    client: client,
+    fs: () => fs,
+    setFs: (next) => fs = next,
+    restart: restart,
+  );
 
   /// The root listens only to boot status changes: streaming notifications must not rebuild the whole app (PERF-04).
   final bootStatus = ValueNotifier<BootStatus>(BootStatus.starting);

@@ -5,7 +5,6 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import 'agent_client.dart';
-import 'agent_controller.dart';
 import 'agent_fs.dart';
 import 'backup_sync.dart';
 import 'msg.dart';
@@ -26,9 +25,25 @@ String newBackupKey() {
 /// Adapted from CoderRa's server mode (seseegy/coderra lib/agent/remote_mode.dart); files and previews over the link
 /// come in later phases (server_agent.md).
 class RemoteMode extends ChangeNotifier {
-  RemoteMode(this.agent);
+  RemoteMode({
+    required this.client,
+    required this.fs,
+    required this.setFs,
+    required this.restart,
+  });
 
-  final AgentController agent;
+  /// The link and its host commands.
+  final AgentClient client;
+
+  /// The files the agent works on now: a function, so a replacement made elsewhere is seen here (the
+  /// backup pull copies through these files).
+  final AgentFs Function() fs;
+
+  /// Points the agent at the server's files (active) or this phone's (not active).
+  final void Function(AgentFs fs) setFs;
+
+  /// Restarts the agent after the server, its files or its backups changed.
+  final Future<void> Function() restart;
 
   RemoteSetup? setup;
   RemoteProfileStore? store;
@@ -66,7 +81,7 @@ class RemoteMode extends ChangeNotifier {
     final f = forwards;
     if (f == null) return null;
     final base = (root != null && path.startsWith(root.endsWith('/') ? root : '$root/')) ? root : parentPath(path);
-    final served = (await agent.client.call<Map>('preview_serve', {'dir': base})).cast<String, dynamic>();
+    final served = (await client.call<Map>('preview_serve', {'dir': base})).cast<String, dynamic>();
     final local = await f.open(served['port'] as int);
     final rel = path.substring(base.length).split('/').where((p) => p.isNotEmpty).map(Uri.encodeComponent).join('/');
     return 'http://127.0.0.1:$local/${served['token']}/$rel';
@@ -81,7 +96,7 @@ class RemoteMode extends ChangeNotifier {
   /// Reads the saved server and tells the client how to reach it. Call before the first boot.
   Future<void> load() async {
     try {
-      env = await agent.client.environment();
+      env = await client.environment();
     } catch (_) {
       return; // no platform (desktop run, tests): the phone's agent
     }
@@ -129,7 +144,10 @@ class RemoteMode extends ChangeNotifier {
     if (s == null || before == null) return;
     try {
       final p = await s.loadSecured();
-      if (p == null || profile?.hostKey != before.hostKey) return; // the server was changed meanwhile
+      // A newer profile is on screen now: another server, or this one switched to the phone while the
+      // key was opening. Its choice and key win; the hostKey check alone would let an old `active:
+      // true` back in after `use`.
+      if (p == null || !identical(profile, before)) return;
       profile = p;
       notifyListeners();
     } catch (_) {
@@ -168,7 +186,7 @@ class RemoteMode extends ChangeNotifier {
   /// cannot be told (not on a server, not connected yet, no bundle here).
   bool? get serverOutdated {
     if (!active) return null;
-    final hello = agent.client.serverHello;
+    final hello = client.serverHello;
     final local = localStamp;
     if (hello == null || local == null || local.isEmpty) return null;
     return (hello['bundleStamp'] as String?)?.trim() != local;
@@ -203,7 +221,7 @@ class RemoteMode extends ChangeNotifier {
     profile = saved;
     _apply();
     notifyListeners();
-    if (wasActive) unawaited(agent.restart());
+    if (wasActive) unawaited(restart());
     return saved;
   }
 
@@ -228,7 +246,6 @@ class RemoteMode extends ChangeNotifier {
     if (dir == null) {
       return const InstallResult(ok: false, says: [Msg('This app does not have an agent bundle to copy.')]);
     }
-    final client = agent.client;
     final connected = active && client.isRemote && client.connection.value.connected;
     final copied = await setup!.install(dir, env: _env, onProgress: onProgress, restart: !connected);
     if (!copied.ok || !connected) return copied;
@@ -271,7 +288,7 @@ class RemoteMode extends ChangeNotifier {
     profile = await store!.save(profile!.copyWith(active: server));
     _apply();
     notifyListeners();
-    await agent.restart();
+    await restart();
   }
 
   // -------------------------------------------------------------------------
@@ -315,7 +332,7 @@ class RemoteMode extends ChangeNotifier {
   /// Asks the server how its backups stand (only with the server in use).
   Future<Map<String, dynamic>?> refreshAutoBackup() async {
     if (!active) return null;
-    autoBackup = (await agent.client.call<Map>('auto_backup_status')).cast<String, dynamic>();
+    autoBackup = (await client.call<Map>('auto_backup_status')).cast<String, dynamic>();
     notifyListeners();
     return autoBackup;
   }
@@ -334,7 +351,7 @@ class RemoteMode extends ChangeNotifier {
         profile = await store!.save(p.copyWith(backupKey: key));
       }
     }
-    autoBackup = (await agent.client.call<Map>('auto_backup_configure', {'key': key})).cast<String, dynamic>();
+    autoBackup = (await client.call<Map>('auto_backup_configure', {'key': key})).cast<String, dynamic>();
     notifyListeners();
     if (on) unawaited(backupNow().catchError((_) => null));
   }
@@ -353,7 +370,7 @@ class RemoteMode extends ChangeNotifier {
 
   /// Makes a backup on the server now (if anything changed since the last one), then fetches it.
   Future<File?> backupNow({bool force = false}) async {
-    autoBackup = (await agent.client.call<Map>('auto_backup_now', {'force': force})).cast<String, dynamic>()
+    autoBackup = (await client.call<Map>('auto_backup_now', {'force': force})).cast<String, dynamic>()
       ..remove('made');
     notifyListeners();
     return pullLatestBackup();
@@ -383,7 +400,7 @@ class RemoteMode extends ChangeNotifier {
     notifyListeners();
     try {
       if (snapshot) {
-        final sync = BackupSync(agent.client.call, backupsDir, waitOnline: agent.client.whenConnected);
+        final sync = BackupSync(client.call, backupsDir, waitOnline: client.whenConnected);
         final got = await sync.fetch(name, onProgress: onProgress, cancel: cancel);
         lastPull = (bytes: got.fetched, at: DateTime.now());
         final all = localBackups();
@@ -393,7 +410,7 @@ class RemoteMode extends ChangeNotifier {
         sync.pruneBlobs(all.take(keepBackups).where((f) => f.path.endsWith('.ghs')));
         return got.file;
       }
-      final fetched = await agent.fs.toPhoneFile(latest['path'] as String, onProgress: onProgress, cancel: cancel);
+      final fetched = await fs().toPhoneFile(latest['path'] as String, onProgress: onProgress, cancel: cancel);
       backupsDir.createSync(recursive: true);
       final part = File('${target.path}.part');
       await File(fetched).copy(part.path);
@@ -431,9 +448,9 @@ class RemoteMode extends ChangeNotifier {
     final key = p == null ? null : await _openedBackupKey(p);
     if (key == null) throw AgentError('This phone has no key for the server\'s backups.');
     if (active) throw AgentError('Switch to the agent on this phone first.');
-    final r = (await agent.client.call<Map>('backup_restore_server', {'path': backup.path, 'key': key}))
+    final r = (await client.call<Map>('backup_restore_server', {'path': backup.path, 'key': key}))
         .cast<String, dynamic>();
-    await agent.restart();
+    await restart();
     return r;
   }
 
@@ -457,7 +474,7 @@ class RemoteMode extends ChangeNotifier {
       ..forgetKey();
     _apply();
     notifyListeners();
-    if (wasActive) await agent.restart();
+    if (wasActive) await restart();
   }
 
   void _apply() {
@@ -467,13 +484,12 @@ class RemoteMode extends ChangeNotifier {
     if (old != null) unawaited(old.closeAll());
     final p = profile;
     final s = setup;
-    final client = agent.client;
     if (p != null && p.active && s != null) {
       client.remote = s.launch(p, env: env);
-      agent.fs = RemoteFs(client.call, phoneCache: phoneCache!, waitOnline: client.whenConnected);
+      setFs(RemoteFs(client.call, phoneCache: phoneCache!, waitOnline: client.whenConnected));
     } else {
       client.remote = null;
-      agent.fs = const LocalFs();
+      setFs(const LocalFs());
     }
   }
 }
