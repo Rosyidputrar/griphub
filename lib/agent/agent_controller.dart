@@ -9,6 +9,7 @@ import 'agent_fs.dart';
 import 'clock.dart';
 import 'drafts.dart';
 import 'features.dart';
+import 'follow_up_queue.dart';
 import 'host_messages.dart';
 import 'integrations.dart';
 import 'jobs.dart';
@@ -20,6 +21,7 @@ import 'offline_queue.dart';
 import 'plan_tracker.dart';
 import 'remote_mode.dart';
 import 'sent_attachments.dart';
+import 'session_navigator.dart';
 import 'session_store.dart';
 import 'subagent_notifications_coordinator.dart';
 import 'subagents.dart';
@@ -385,7 +387,6 @@ class AgentController extends ChangeNotifier {
   StreamController<Map<String, dynamic>> get authRecords => modelStore.authRecords;
 
   Timer? _notifyTimer;
-  Timer? _unlockTimer;
 
   bool get hasModel => modelStore.hasModel;
 
@@ -483,7 +484,7 @@ class AgentController extends ChangeNotifier {
     if (sendLocked) return false;
     if (offline.mustWait) return offline.hold(trimmed);
     try {
-      _noteQueued(await client.call<Object?>('prompt', {'text': trimmed}));
+      followUps.noteQueued(await client.call<Object?>('prompt', {'text': trimmed}));
       return true;
     } on AgentError catch (e) {
       if (offline.neverSent(e)) return offline.hold(trimmed);
@@ -501,7 +502,7 @@ class AgentController extends ChangeNotifier {
     sessionId: () => sessionId,
     notify: notifyListeners,
     queueAttachments: queueSentAttachments,
-    noteQueued: _rememberQueued,
+    noteQueued: followUps.rememberQueued,
     retractAttachments: retractSentAttachments,
   );
 
@@ -531,10 +532,6 @@ class AgentController extends ChangeNotifier {
   /// The host refuses to switch chats mid-turn with this message (host.ts BUSY_SWITCH).
   static const busySwitchError = 'The agent is still working in this chat. Stop it before switching chats.';
 
-  /// Asks the user whether to stop the running turn to switch chats; set by
-  /// the home shell (it owns a navigator). Null or false keeps the turn.
-  Future<bool> Function()? confirmStopToSwitch;
-
   /// How long Stop and switch waits for the running turn to end (a stuck tool gets this long).
   @visibleForTesting
   static Duration stopToSwitchTimeout = const Duration(seconds: 10);
@@ -542,219 +539,87 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Browsing while the agent works (Fitur 8): looking is never locked, only sending is.
 
+  /// Chat switching, the read-only view and the switch guard.
+  late final navigator = SessionNavigator(
+    call: (type, args) => client.call<Object?>(type, args),
+    sessionId: () => sessionId,
+    sessionFile: () => sessionFile,
+    chatTitle: () => chatTitle,
+    busy: () => busy,
+    notify: notifyListeners,
+    applyState: _applyState,
+    resetTranscript: _resetTranscript,
+    loadHistory: loadHistory,
+    abort: abort,
+    retry: retry,
+    moveDraft: (from, to) => Drafts.instance.move(from, to),
+    refreshProjects: () => integrations.refreshProjects(),
+    setSessionName: (name) => sessionName = name,
+    stopTimeout: () => stopToSwitchTimeout,
+  );
+
   /// Another chat shown read-only while the open chat (the one at work) works; null when the open chat is shown.
-  ChatView? viewing;
+  ChatView? get viewing => navigator.viewing;
 
   /// Chats whose turn ended while the user looked elsewhere: the chat list marks them until opened.
-  final finishedUnseen = <String>{};
+  Set<String> get finishedUnseen => navigator.finishedUnseen;
 
   /// Says "`chat` is done" when the chat at work ends while another is on screen (the chat screen shows it quietly).
-  final viewFinished = StreamController<String>.broadcast();
+  StreamController<String> get viewFinished => navigator.viewFinished;
 
   /// Sending is locked: another chat is on screen while this one works.
-  bool get sendLocked => viewing != null;
-
-  /// Shows [path] read-only, or the open chat again when it is the open one.
-  Future<void> _view(String path) async {
-    if (path == sessionFile) return leaveView();
-    final v = ChatView.chat(path);
-    viewing = v;
-    notifyListeners();
-    try {
-      final r = (await client.call<Map>('session_read', {'path': path})).cast<String, dynamic>();
-      v
-        ..sessionId = r['sessionId'] as String?
-        ..name = r['sessionName'] as String?
-        ..isChat = r['chatMode'] == 'chat';
-      final sid = v.sessionId;
-      var ordinal = 0;
-      for (final m in (r['messages'] as List? ?? const []).cast<Map>()) {
-        final msg = m.cast<String, dynamic>();
-        TranscriptStore.addSavedMessage(
-          msg,
-          v.entries,
-          v.tools,
-          attached: msg['role'] == 'user' ? SentAttachments.instance.forMessage(sid, ordinal++) : const [],
-        );
-      }
-    } catch (e) {
-      v.error = e;
-    }
-    v.loaded = true;
-    if (identical(viewing, v)) notifyListeners();
-  }
+  bool get sendLocked => navigator.sendLocked;
 
   /// Back to the open chat (the one at work), as it is now.
-  void leaveView() {
-    if (viewing == null) return;
-    viewing = null;
-    notifyListeners();
-  }
+  void leaveView() => navigator.leaveView();
 
-  /// The open chat's turn ended while another chat was on screen: that chat opens for real now (the agent is free),
-  /// and its composer works. Waits a moment first: a queued follow-up starts the next turn at once.
-  void _unlockViewSoon() {
-    final chat = sessionFile;
-    final title = chatTitle;
-    _unlockTimer?.cancel();
-    _unlockTimer = Timer(const Duration(milliseconds: 400), () async {
-      final v = viewing;
-      if (v == null || busy) return;
-      if (chat != null) finishedUnseen.add(chat);
-      viewFinished.add(title);
-      try {
-        if (v.isNew) {
-          // What the waiting chat was given (a share, a selection, a quick start) comes along into the real one.
-          await _newSession(dir: v.newDir, chat: v.newChatMode, draftFrom: v.key);
-        } else if (await openSession(v.path!) && v.retryWhenFree && viewing == null) {
-          await retry();
-        }
-      } catch (e) {
-        switchProblems.add('$e');
-      }
-      if (identical(viewing, v)) viewing = null;
-      notifyListeners();
-    });
-  }
+  void _unlockViewSoon() => navigator.unlockViewSoon();
 
   /// Whether a chat switch may go ahead: always when idle; while the agent
-  /// works only if the user agrees to stop it, then once it has stopped. Opening or starting another chat no longer
-  /// asks (it is shown read-only instead, see [viewing]); only rewinding the chat at work (edit, fork) still does.
-  Future<bool> readyToSwitch() async {
-    if (!busy) return true;
-    final ask = confirmStopToSwitch;
-    if (ask == null || !await ask()) return false;
-    stoppingToSwitch = true;
-    notifyListeners();
-    try {
-      await abort();
-      // The turn ends on the host's agent_settled; wait for it, in steps, up to the timeout.
-      const step = Duration(milliseconds: 100);
-      for (var waited = Duration.zero; busy && waited < stopToSwitchTimeout; waited += step) {
-        await Future<void>.delayed(step);
-      }
-    } catch (_) {
-      // The abort itself failed (the link dropped): the turn is still running, which is said below.
-    } finally {
-      stoppingToSwitch = false;
-      notifyListeners();
-    }
-    if (busy) switchProblems.add('The agent did not stop in time. Try again in a moment.');
-    return !busy;
-  }
+  /// works only if the user agrees to stop it, then once it has stopped.
+  Future<bool> readyToSwitch() => navigator.readyToSwitch();
 
-  /// Where a chat switch is going while one runs: the chat's path, or `new:<folder>` for a new chat. One at a time: a
-  /// second tap while the first still waits on the host does nothing, so chats are never opened twice or on top of
-  /// each other. Rows show a spinner for the one being opened.
-  String? switchingTo;
+  /// Where a chat switch is going while one runs: the chat's path, or `new:<folder>` for a new chat.
+  String? get switchingTo => navigator.switchingTo;
 
   /// The switch waits for the running turn to stop (the user chose Stop and switch).
-  bool stoppingToSwitch = false;
+  bool get stoppingToSwitch => navigator.stoppingToSwitch;
 
   /// Why a switch did not happen, for the user (English; the app translates it).
-  final switchProblems = StreamController<String>.broadcast();
+  StreamController<String> get switchProblems => navigator.switchProblems;
+
+  /// Asks the user whether to stop the running turn to switch chats; set by
+  /// the home shell (it owns a navigator). Null or false keeps the turn.
+  Future<bool> Function()? get confirmStopToSwitch => navigator.confirmStopToSwitch;
+  set confirmStopToSwitch(Future<bool> Function()? value) => navigator.confirmStopToSwitch = value;
 
   /// The [switchingTo] key of a new chat in [dir], or of a new plain conversation when [chat].
-  static String newChatKey(String? dir, {bool chat = false}) => chat ? 'new-chat:' : 'new:${dir ?? ''}';
+  static String newChatKey(String? dir, {bool chat = false}) => SessionNavigator.newChatKey(dir, chat: chat);
 
   /// Runs one switch to [target]; false when another is already running or the user kept the running turn.
-  Future<bool> _switch(String target, Future<void> Function() go) async {
-    if (switchingTo != null) return false;
-    switchingTo = target;
-    notifyListeners();
-    try {
-      if (!await readyToSwitch()) return false;
-      await go();
-      return true;
-    } finally {
-      switchingTo = null;
-      notifyListeners();
-    }
-  }
+  Future<bool> _switch(String target, Future<void> Function() go) => navigator.switchTo(target, go);
 
   /// Starts a session, in [dir] when given (a project folder), else the workspace. With [chat], a plain conversation
   /// instead (agent/src/chatmode.ts): the host gives it its own folder, so [dir] does not count then. False when the
   /// user kept the running turn instead, or another switch is still under way.
-  Future<bool> newSession({String? dir, bool chat = false}) async {
-    // The agent works in the open chat: the new chat waits, read-only, and starts once it is free.
-    if (busy) {
-      viewing = ChatView.newChat(newDir: dir, newChatMode: chat);
-      notifyListeners();
-      return true;
-    }
-    return _newSession(dir: dir, chat: chat);
-  }
-
-  /// [draftFrom]: the key a read-only "new chat" kept its draft under; it moves to the new chat's id before anyone is
-  /// told, so the composer opens with it.
-  Future<bool> _newSession({String? dir, bool chat = false, String? draftFrom}) =>
-      _switch(newChatKey(dir, chat: chat), () async {
-        viewing = null;
-        _applyState(
-          await client.call<Map<String, dynamic>>('new_session', chat ? {'chatMode': 'chat'} : {'cwd': ?dir}),
-        );
-        if (draftFrom != null) Drafts.instance.move(draftFrom, sessionId);
-        _resetTranscript();
-      });
+  Future<bool> newSession({String? dir, bool chat = false}) => navigator.newSession(dir: dir, chat: chat);
 
   /// Opens another chat. False when the user kept the running turn instead, or another switch is still under way.
-  Future<bool> openSession(String path) async {
-    finishedUnseen.remove(path);
-    if (path == sessionFile && switchingTo == null) {
-      leaveView();
-      return true;
-    }
-    // The agent works in the open chat: show this one read-only, without a question and without stopping anything.
-    if (busy) {
-      await _view(path);
-      return true;
-    }
-    return _switch(path, () async {
-      _applyState(await client.call<Map<String, dynamic>>('open_session', {'path': path}));
-      await loadHistory();
-      viewing = null;
-    });
-  }
+  Future<bool> openSession(String path) => navigator.openSession(path);
 
-  Future<void> renameSession(String path, String name) async {
-    await client.call('rename_session', {'path': path, 'name': name});
-    if (path == sessionFile) sessionName = name;
-    notifyListeners();
-  }
+  Future<void> renameSession(String path, String name) => navigator.renameSession(path, name);
 
   /// Deletes chats. If the open chat is among them, a fresh chat in the same folder takes its place.
-  Future<int> deleteSessions(List<String> paths) async {
-    final r = await client.call<Map<String, dynamic>>('delete_sessions', {'paths': paths});
-    await _afterSwitch(r);
-    return r['deleted'] as int? ?? 0;
-  }
+  Future<int> deleteSessions(List<String> paths) => navigator.deleteSessions(paths);
 
   /// What deleting a project would lose (uncommitted work, unpushed commits, chats) and what blocks it.
-  Future<ProjectDeleteCheck> projectDeleteCheck(String path) async =>
-      ProjectDeleteCheck(await client.call<Map<String, dynamic>>('project_delete_check', {'path': path}));
+  Future<ProjectDeleteCheck> projectDeleteCheck(String path) => navigator.projectDeleteCheck(path);
 
   /// Deletes a workspace project folder, and its chats when [deleteChats]. Returns how many chats went.
-  Future<int> deleteProject(String path, {required bool deleteChats}) async {
-    final r = await client.call<Map<String, dynamic>>('delete_project', {'path': path, 'deleteChats': deleteChats});
-    await _afterSwitch(r);
-    await integrations.refreshProjects();
-    return r['deletedChats'] as int? ?? 0;
-  }
+  Future<int> deleteProject(String path, {required bool deleteChats}) =>
+      navigator.deleteProject(path, deleteChats: deleteChats);
 
-  /// Applies host state after a delete; the transcript reloads when the open chat was replaced.
-  Future<void> _afterSwitch(Map<String, dynamic> state) async {
-    final before = sessionId;
-    _applyState(state);
-    if (sessionId != before) await loadHistory();
-    notifyListeners();
-  }
-
-  Future<List<SessionSummary>> listSessions() async {
-    final list = await client.call<List>('sessions');
-    final out = list.map((e) => SessionSummary((e as Map).cast<String, dynamic>())).toList()
-      ..sort((a, b) => b.modified.compareTo(a.modified));
-    return out;
-  }
+  Future<List<SessionSummary>> listSessions() => navigator.listSessions();
 
   Future<void> loadHistory() async {
     final messages = await client.call<List>('messages');
@@ -768,7 +633,7 @@ class AgentController extends ChangeNotifier {
     // Follow-ups still waiting (after a reconnect, or the app came back).
     try {
       final q = await client.call<Object?>('prompt_queue');
-      if (q is List) _applyQueue({'items': q});
+      if (q is List) followUps.apply({'items': q});
     } catch (_) {}
     await _loadRoutingLog();
     await _loadMemoryDecisions();
@@ -909,7 +774,7 @@ class AgentController extends ChangeNotifier {
         }
         r = await client.call<Object?>('prompt', {'text': body, 'images': images, 'visionConsent': true});
       }
-      _noteQueued(r, attachments);
+      followUps.noteQueued(r, attachments);
       return true;
     } on AgentError catch (e) {
       retractSentAttachments(attachments);
@@ -922,50 +787,22 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Follow-ups waiting for the agent
 
+  /// The follow-ups typed while the agent works: the host's queue and its attachments.
+  late final followUps = FollowUpQueue(
+    call: (type, args) => client.call<Object?>(type, args),
+    sessionId: () => sessionId,
+    notify: notifyListeners,
+    retractAttachments: retractSentAttachments,
+    addNotice: (text) => _addNotice(text),
+  );
+
   /// Messages sent while the agent works, waiting for the turn's boundary
   /// (never steered in). Shown as dimmed bubbles; each can be cancelled.
-  List<QueuedPrompt> queuedPrompts = const [];
-
-  /// Attachments of each queued follow-up, by queue id, so cancelling drops them too.
-  final _queuedAttachments = <String, List<SentAttachment>>{};
-
-  void _noteQueued(Object? result, [List<SentAttachment> attachments = const []]) {
-    final id = result is Map ? result['queued'] as String? : null;
-    _rememberQueued(id, attachments);
-  }
-
-  void _rememberQueued(String? id, List<SentAttachment> attachments) {
-    if (id != null && attachments.isNotEmpty) _queuedAttachments[id] = attachments;
-  }
-
-  void _applyQueue(Map<String, dynamic> record) {
-    final sid = record['sessionId'] as String?;
-    if (sid != null && sessionId != null && sid != sessionId) return;
-    queuedPrompts = [for (final i in (record['items'] as List? ?? const []).whereType<Map>()) QueuedPrompt(i.cast())];
-    final live = {for (final q in queuedPrompts) q.id};
-    _queuedAttachments.removeWhere((id, _) => !live.contains(id));
-    notifyListeners();
-  }
+  List<QueuedPrompt> get queuedPrompts => followUps.queuedPrompts;
 
   /// Cancels one waiting follow-up; the others keep their order. Returns its
   /// text (for "Edit"), or null when it had already been sent.
-  Future<String?> cancelQueued(String id) async {
-    final q = queuedPrompts.where((q) => q.id == id).firstOrNull;
-    if (q == null) return null;
-    // Gone from the screen at once; the host confirms with a prompt_queue record.
-    queuedPrompts = queuedPrompts.where((x) => x.id != id).toList();
-    notifyListeners();
-    try {
-      await client.call('prompt_queue_remove', {'queueId': id});
-      final files = _queuedAttachments.remove(id);
-      if (files != null) retractSentAttachments(files);
-      return q.text;
-    } on AgentError catch (e) {
-      // Already delivered: it is in the chat now.
-      _addNotice(e.message);
-      return null;
-    }
-  }
+  Future<String?> cancelQueued(String id) => followUps.cancel(id);
 
   /// Tries the last failed request again (on the current model, which may have been changed since).
   Future<void> retry() async {
@@ -1118,7 +955,7 @@ class AgentController extends ChangeNotifier {
         if (!message.startsWith('No models available')) _addNotice(message, error: limitStopOf(message) != null);
       // The host changed session state on its own (e.g. a fallback model).
       case 'prompt_queue':
-        _applyQueue(record);
+        followUps.apply(record);
       case 'state':
         _applyState((record['state'] as Map).cast<String, dynamic>());
         notifyListeners();
@@ -1267,8 +1104,7 @@ class AgentController extends ChangeNotifier {
 
   void _resetTranscript() {
     transcript.reset();
-    queuedPrompts = const [];
-    _queuedAttachments.clear();
+    followUps.reset();
   }
 
   void _setBusy(bool value) {
@@ -1333,12 +1169,10 @@ class AgentController extends ChangeNotifier {
     _disposed = true;
     _records?.cancel();
     _records = null;
-    _unlockTimer?.cancel();
     bootStatus.dispose();
     _notifyTimer?.cancel();
     modelStore.dispose();
-    switchProblems.close();
-    viewFinished.close();
+    navigator.dispose();
     super.dispose();
   }
 }
