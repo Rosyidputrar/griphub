@@ -149,11 +149,22 @@ void main() {
     queue.apply({
       'items': [
         {'id': 'q1', 'text': 'one'},
+        {'id': 'q2', 'text': 'two'},
       ],
     });
     queue.rememberQueued('q1', [file('a.txt')]);
+    queue.rememberQueued('q2', [file('b.txt')]);
     queue.reset();
     expect(queue.queuedPrompts, isEmpty);
-    expect(await queue.cancel('q1'), isNull);
+    expect(await queue.cancel('q1'), isNull, reason: 'the old queue is gone');
+
+    // A new chat may reuse an id; the old chat's files must not be retracted for it.
+    queue.apply({
+      'items': [
+        {'id': 'q1', 'text': 'one again'},
+      ],
+    });
+    expect(await queue.cancel('q1'), 'one again');
+    expect(retracted, isEmpty, reason: 'reset cleared the attachment table');
   });
 }

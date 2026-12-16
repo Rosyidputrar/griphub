@@ -83,13 +83,27 @@ class SessionNavigator {
   Future<bool> Function()? confirmStopToSwitch;
 
   Timer? _unlockTimer;
+  bool _disposed = false;
+
+  /// Notifies the controller, unless it is already gone.
+  void _notify() {
+    if (!_disposed) notify();
+  }
+
+  void _problem(String message) {
+    if (!_disposed && !switchProblems.isClosed) switchProblems.add(message);
+  }
+
+  void _finished(String title) {
+    if (!_disposed && !viewFinished.isClosed) viewFinished.add(title);
+  }
 
   /// Shows [path] read-only, or the open chat again when it is the open one.
   Future<void> _view(String path) async {
     if (path == sessionFile()) return leaveView();
     final v = ChatView.chat(path);
     viewing = v;
-    notify();
+    _notify();
     try {
       final r = (await call('session_read', {'path': path}) as Map).cast<String, dynamic>();
       v
@@ -111,14 +125,14 @@ class SessionNavigator {
       v.error = e;
     }
     v.loaded = true;
-    if (identical(viewing, v)) notify();
+    if (identical(viewing, v)) _notify();
   }
 
   /// Back to the open chat (the one at work), as it is now.
   void leaveView() {
     if (viewing == null) return;
     viewing = null;
-    notify();
+    _notify();
   }
 
   /// The open chat's turn ended while another chat was on screen: that chat opens for real now (the agent
@@ -128,10 +142,11 @@ class SessionNavigator {
     final title = chatTitle();
     _unlockTimer?.cancel();
     _unlockTimer = Timer(unlockDelay, () async {
+      if (_disposed) return;
       final v = viewing;
       if (v == null || busy()) return;
       if (chat != null) finishedUnseen.add(chat);
-      viewFinished.add(title);
+      _finished(title);
       try {
         if (v.isNew) {
           // What the waiting chat was given (a share, a selection, a quick start) comes along into the real one.
@@ -140,10 +155,10 @@ class SessionNavigator {
           await retry();
         }
       } catch (e) {
-        switchProblems.add('$e');
+        _problem('$e');
       }
       if (identical(viewing, v)) viewing = null;
-      notify();
+      _notify();
     });
   }
 
@@ -154,7 +169,7 @@ class SessionNavigator {
     final ask = confirmStopToSwitch;
     if (ask == null || !await ask()) return false;
     stoppingToSwitch = true;
-    notify();
+    _notify();
     try {
       await abort();
       // The turn ends on the host's agent_settled; wait for it, in steps, up to the timeout.
@@ -166,9 +181,9 @@ class SessionNavigator {
       // The abort itself failed (the link dropped): the turn is still running, which is said below.
     } finally {
       stoppingToSwitch = false;
-      notify();
+      _notify();
     }
-    if (busy()) switchProblems.add('The agent did not stop in time. Try again in a moment.');
+    if (busy()) _problem('The agent did not stop in time. Try again in a moment.');
     return !busy();
   }
 
@@ -179,14 +194,14 @@ class SessionNavigator {
   Future<bool> switchTo(String target, Future<void> Function() go) async {
     if (switchingTo != null) return false;
     switchingTo = target;
-    notify();
+    _notify();
     try {
       if (!await readyToSwitch()) return false;
       await go();
       return true;
     } finally {
       switchingTo = null;
-      notify();
+      _notify();
     }
   }
 
@@ -197,7 +212,7 @@ class SessionNavigator {
     // The agent works in the open chat: the new chat waits, read-only, and starts once it is free.
     if (busy()) {
       viewing = ChatView.newChat(newDir: dir, newChatMode: chat);
-      notify();
+      _notify();
       return true;
     }
     return _newSession(dir: dir, chat: chat);
@@ -235,7 +250,7 @@ class SessionNavigator {
   Future<void> renameSession(String path, String name) async {
     await call('rename_session', {'path': path, 'name': name});
     if (path == sessionFile()) setSessionName(name);
-    notify();
+    _notify();
   }
 
   /// Deletes chats. If the open chat is among them, a fresh chat in the same folder takes its place.
@@ -262,7 +277,7 @@ class SessionNavigator {
     final before = sessionId();
     applyState(state);
     if (sessionId() != before) await loadHistory();
-    notify();
+    _notify();
   }
 
   Future<List<SessionSummary>> listSessions() async {
@@ -273,6 +288,8 @@ class SessionNavigator {
   }
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _unlockTimer?.cancel();
     viewFinished.close();
     switchProblems.close();

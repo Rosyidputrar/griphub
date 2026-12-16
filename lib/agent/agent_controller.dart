@@ -4,9 +4,11 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'agent_boot.dart';
 import 'agent_client.dart';
 import 'agent_fs.dart';
 import 'clock.dart';
+import 'conversation_sender.dart';
 import 'drafts.dart';
 import 'features.dart';
 import 'follow_up_queue.dart';
@@ -28,7 +30,7 @@ import 'subagents.dart';
 import 'todos.dart';
 import 'transcript_store.dart';
 
-enum BootStatus { starting, ready, failed }
+export 'agent_boot.dart' show BootStatus;
 
 /// App-wide agent state: boot, the active session's transcript rebuilt from
 /// pi's event stream, and model/provider selection.
@@ -62,24 +64,26 @@ class AgentController extends ChangeNotifier {
     restart: restart,
   );
 
-  /// The root listens only to boot status changes: streaming notifications must not rebuild the whole app (PERF-04).
-  final bootStatus = ValueNotifier<BootStatus>(BootStatus.starting);
-  BootStatus _status = BootStatus.starting;
-  BootStatus get status => _status;
-  set status(BootStatus value) {
-    _status = value;
-    // A late boot can finish after the app is gone: never touch a disposed notifier.
-    if (!_disposed && bootStatus.value != value) bootStatus.value = value;
-  }
-  bool _disposed = false;
-  String? bootError;
+  /// The agent's start/stop lifecycle and the status the root watches.
+  late final lifecycle = AgentBoot(
+    client: client,
+    applyState: _applyState,
+    notify: notifyListeners,
+    onReady: _afterBootReady,
+  );
 
-  /// Failed starts in a row (0 once one works): how long the server boot screen waits before trying again.
-  int bootFailures = 0;
+  ValueNotifier<BootStatus> get bootStatus => lifecycle.bootStatus;
+  BootStatus get status => lifecycle.status;
+  set status(BootStatus value) => lifecycle.status = value;
+  String? get bootError => lifecycle.bootError;
+  set bootError(String? value) => lifecycle.bootError = value;
+  int get bootFailures => lifecycle.bootFailures;
+  set bootFailures(int value) => lifecycle.bootFailures = value;
+  Map<String, dynamic> get info => lifecycle.info;
+  set info(Map<String, dynamic> value) => lifecycle.info = value;
 
-  /// The boot under way, so a second one joins it (see [boot]).
-  Future<void>? _booting;
-  Map<String, dynamic> info = const {};
+  Future<void> boot() => lifecycle.boot();
+  Future<void> restart() => lifecycle.restart();
 
   // Session state
   final session = SessionStore();
@@ -400,98 +404,56 @@ class AgentController extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // Lifecycle
 
-  /// One boot at a time: a second "Try again" during the first joins it instead of racing its start (and its `ready`)
-  /// and leaving one of the two waiting out the timeout.
-  Future<void> boot() {
-    final running = _booting;
-    if (running != null) return running;
-    final done = _boot();
-    _booting = done;
-    done.whenComplete(() {
-      if (identical(_booting, done)) _booting = null;
-    }).ignore();
-    return done;
-  }
-
-  Future<void> _boot() async {
-    status = BootStatus.starting;
-    bootError = null;
-    notifyListeners();
-    try {
-      await client.start();
-      info = await client.call<Map<String, dynamic>>('hello');
-      _applyState(info);
-      // Home can appear now: the transcript and the model list load while it is on screen (PERF-06). A long chat no
-      // longer holds the first frame, and its pictures stay encoded until a card shows them (PERF-02).
-      status = BootStatus.ready;
-      bootFailures = 0;
-      notifyListeners();
-      await refreshProviders();
-      await loadHistory();
-      unawaited(integrations.refresh().then((_) => integrations.refreshProjects()).catchError((_) {}));
-      // Notification toggles and limits must be known before the first subagent record.
-      unawaited(integrations.refreshSettings().then((_) {}).catchError((_) {}));
-      // A server agent may have been waiting for answers while the app was closed: show them again.
-      unawaited(refreshSubagents().then((_) => client.isRemote ? restoreApprovals() : null).catchError((_) {}));
-      unawaited(refreshJobs().catchError((_) {}));
-      // A server keeps its own clock (UTC as a rule): schedules follow the phone's time zone instead.
-      if (client.isRemote) {
-        unawaited(
-          client
-              .call('timezone_set', {'offsetMinutes': DateTime.now().timeZoneOffset.inMinutes})
-              .then((_) {})
-              .catchError((_) {}),
-        );
-      }
-      // The server's newest automatic backup comes to this phone while the app is open (when they are on).
-      if (client.isRemote) remote.startBackupPulls();
-      // Messages typed while the server was out of reach, in an earlier run too, go now if the link is up.
-      offline.load();
-      unawaited(flushOffline());
-    } catch (e) {
-      status = BootStatus.failed;
-      bootFailures++;
-      final tail = client.stderrTail;
-      bootError = [
-        e.toString(),
-        if (tail.isNotEmpty) tail.skip(tail.length > 20 ? tail.length - 20 : 0).join('\n'),
-      ].join('\n\n');
+  /// What the app loads once the host is up: providers and history first (home is already on screen), then the
+  /// background refreshes, and finally the prompts typed while the server was away.
+  Future<void> _afterBootReady() async {
+    await refreshProviders();
+    await loadHistory();
+    unawaited(integrations.refresh().then((_) => integrations.refreshProjects()).catchError((_) {}));
+    // Notification toggles and limits must be known before the first subagent record.
+    unawaited(integrations.refreshSettings().then((_) {}).catchError((_) {}));
+    // A server agent may have been waiting for answers while the app was closed: show them again.
+    unawaited(refreshSubagents().then((_) => client.isRemote ? restoreApprovals() : null).catchError((_) {}));
+    unawaited(refreshJobs().catchError((_) {}));
+    // A server keeps its own clock (UTC as a rule): schedules follow the phone's time zone instead.
+    if (client.isRemote) {
+      unawaited(
+        client
+            .call('timezone_set', {'offsetMinutes': DateTime.now().timeZoneOffset.inMinutes})
+            .then((_) {})
+            .catchError((_) {}),
+      );
     }
-    notifyListeners();
-  }
-
-  Future<void> restart() async {
-    status = BootStatus.starting;
-    notifyListeners();
-    await client.stop();
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    await boot();
+    // The server's newest automatic backup comes to this phone while the app is open (when they are on).
+    if (client.isRemote) remote.startBackupPulls();
+    // Messages typed while the server was out of reach, in an earlier run too, go now if the link is up.
+    offline.load();
+    unawaited(flushOffline());
   }
 
   // -------------------------------------------------------------------------
   // Conversation
 
-  /// Sends a chat message. Returns false when the host refuses it (budget,
-  /// no model, host error): the caller must then keep the text, because a
-  /// refused message never reaches the transcript and would otherwise be
-  /// lost. The failure itself is shown as a notice.
+  /// Sending, attachments, vision consent and Try again.
+  late final sender = ConversationSender(
+    call: (type, args) => client.call<Object?>(type, args),
+    offline: offline,
+    sendLocked: () => sendLocked,
+    visionAsk: _visionAsk,
+    confirmVision: _confirmVision,
+    addNotice: (text, error) => _addNotice(text, error: error),
+    queueAttachments: queueSentAttachments,
+    retractAttachments: retractSentAttachments,
+    noteQueued: followUps.noteQueued,
+    whenLocked: _markRetryWhenFree,
+  );
+
+  /// Sends a chat message. Returns false when the host refuses it (budget, no model, host error): the caller must
+  /// then keep the text, because a refused message never reaches the transcript and would otherwise be lost.
   ///
   /// With a server agent out of reach the message is kept instead ([offlinePrompts]) and goes once the link is back;
   /// that counts as sent.
-  Future<bool> send(String text) async {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return false;
-    if (sendLocked) return false;
-    if (offline.mustWait) return offline.hold(trimmed);
-    try {
-      followUps.noteQueued(await client.call<Object?>('prompt', {'text': trimmed}));
-      return true;
-    } on AgentError catch (e) {
-      if (offline.neverSent(e)) return offline.hold(trimmed);
-      _addNotice(offline.droppedWhileSending(e) ? OfflineQueue.maybeArrived : e.message, error: true);
-      return false;
-    }
-  }
+  Future<bool> send(String text) => sender.send(text);
 
   // -------------------------------------------------------------------------
   // Messages typed while the server was out of reach
@@ -553,6 +515,7 @@ class AgentController extends ChangeNotifier {
     abort: abort,
     retry: retry,
     moveDraft: (from, to) => Drafts.instance.move(from, to),
+    // Not a tear-off: dispose() must not construct Integrations for the first time.
     refreshProjects: () => integrations.refreshProjects(),
     setSessionName: (name) => sessionName = name,
     stopTimeout: () => stopToSwitchTimeout,
@@ -747,42 +710,13 @@ class AgentController extends ChangeNotifier {
   /// Sends with images (base64) attached; files are referenced by path in [text].
   /// Same false-on-refusal contract as [send].
   ///
-  /// [attachments] ride along with the message's echo (see
-  /// [queueSentAttachments]); queued here so a cancelled follow-up can drop them.
+  /// [attachments] ride along with the message's echo (see [queueSentAttachments]); queued here so a cancelled
+  /// follow-up can drop them.
   Future<bool> sendWith(
     String text, {
     List<Map<String, String>> images = const [],
     List<SentAttachment> attachments = const [],
-  }) async {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty && images.isEmpty) return false;
-    // Another chat is on screen while this one works: nothing is sent from it, whatever asked (Fitur 8).
-    if (sendLocked) return false;
-    final body = trimmed.isEmpty ? 'See the attached image.' : trimmed;
-    if (offline.mustWait) return offline.hold(body, images: images, attachments: attachments);
-    queueSentAttachments(attachments);
-    try {
-      var r = await client.call<Object?>('prompt', {
-        'text': body,
-        'images': images,
-      });
-      // "Ask first": a picture for a model that cannot read it waits for a yes before the paid reading.
-      if (_visionAsk(r) case final ask?) {
-        if (!await _confirmVision(ask)) {
-          retractSentAttachments(attachments);
-          return false;
-        }
-        r = await client.call<Object?>('prompt', {'text': body, 'images': images, 'visionConsent': true});
-      }
-      followUps.noteQueued(r, attachments);
-      return true;
-    } on AgentError catch (e) {
-      retractSentAttachments(attachments);
-      if (offline.neverSent(e)) return offline.hold(body, images: images, attachments: attachments);
-      _addNotice(offline.droppedWhileSending(e) ? OfflineQueue.maybeArrived : e.message, error: true);
-      return false;
-    }
-  }
+  }) => sender.sendWith(text, images: images, attachments: attachments);
 
   // -------------------------------------------------------------------------
   // Follow-ups waiting for the agent
@@ -805,25 +739,15 @@ class AgentController extends ChangeNotifier {
   Future<String?> cancelQueued(String id) => followUps.cancel(id);
 
   /// Tries the last failed request again (on the current model, which may have been changed since).
-  Future<void> retry() async {
-    // Another chat on screen while this one works: Try again (a notification's too) waits until it is free, then runs
-    // in that chat; the locked composer says so meanwhile.
-    if (sendLocked) {
-      final v = viewing!;
-      if (!v.isNew && !v.retryWhenFree) {
-        v.retryWhenFree = true;
-        notifyListeners();
-      }
-      return;
-    }
-    try {
-      final r = await client.call<Object?>('retry');
-      if (_visionAsk(r) case final ask?) {
-        if (await _confirmVision(ask)) await client.call<Object?>('retry', {'visionConsent': true});
-      }
-    } on AgentError catch (e) {
-      _addNotice(e.message, error: true);
-    }
+  Future<void> retry() => sender.retry();
+
+  /// Another chat is on screen while this one works: Try again (a notification's too) waits until it is
+  /// free, then runs in that chat; the locked composer says so meanwhile.
+  void _markRetryWhenFree() {
+    final v = viewing;
+    if (v == null || v.isNew || v.retryWhenFree) return;
+    v.retryWhenFree = true;
+    notifyListeners();
   }
 
   /// Whether the transcript ends in an error the user could retry.
@@ -1166,10 +1090,9 @@ class AgentController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _disposed = true;
     _records?.cancel();
     _records = null;
-    bootStatus.dispose();
+    lifecycle.dispose();
     _notifyTimer?.cancel();
     modelStore.dispose();
     navigator.dispose();
