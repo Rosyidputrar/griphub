@@ -7,12 +7,14 @@ import 'package:flutter/foundation.dart';
 import 'agent_boot.dart';
 import 'agent_client.dart';
 import 'agent_fs.dart';
+import 'chat_events.dart';
+import 'chat_history.dart';
 import 'clock.dart';
 import 'conversation_sender.dart';
 import 'drafts.dart';
 import 'features.dart';
 import 'follow_up_queue.dart';
-import 'host_messages.dart';
+import 'host_records.dart';
 import 'integrations.dart';
 import 'jobs.dart';
 import 'memory_store.dart';
@@ -25,6 +27,7 @@ import 'remote_mode.dart';
 import 'sent_attachments.dart';
 import 'session_navigator.dart';
 import 'session_store.dart';
+import 'subagent_coordinator.dart';
 import 'subagent_notifications_coordinator.dart';
 import 'subagents.dart';
 import 'todos.dart';
@@ -215,6 +218,17 @@ class AgentController extends ChangeNotifier {
     translate: (s) => translate(s),
   );
 
+  /// The live subagents: mirroring the host's list, approvals and commands.
+  late final subagentOps = SubagentCoordinator(
+    call: (type, args) => client.call<Object?>(type, args),
+    store: subagentStore,
+    notifications: subagentNotifications,
+    features: features,
+    sessionId: () => sessionId,
+    sessionFile: () => sessionFile,
+    notify: notifyListeners,
+  );
+
   /// Set by the home shell from the app lifecycle. While the app is in the
   /// background nothing is on screen, so the open chat's subagents notify too.
   bool get inBackground => _inBackground;
@@ -245,36 +259,10 @@ class AgentController extends ChangeNotifier {
   }
 
   /// Re-reads the host's live subagents (after a reconnect or restart of the app side).
-  Future<void> refreshSubagents() async {
-    final list = await client.call<List>('subagent_list');
-    final known = <String>{};
-    for (final r in list.whereType<Map>()) {
-      final rec = r.cast<String, dynamic>();
-      known.add(rec['id'] as String? ?? '');
-      subagentStore.applyRecord({'type': 'subagent_started', 'subagent': rec});
-      if (rec['status'] != 'queued' && rec['status'] != 'running' && rec['status'] != 'waiting_approval' && rec['status'] != 'stopping') {
-        subagentStore.applyRecord({'type': 'subagent_finished', 'subagent': rec});
-      }
-    }
-    // One the app saw at work that the host no longer has went with a host that was restarted (the host keeps its
-    // subagents in memory only). Shown as lost, as a lost background job is: never "running" for good.
-    for (final s in subagentStore.all) {
-      if (!s.isActive || known.contains(s.id)) continue;
-      subagentStore.applyRecord({
-        'type': 'subagent_finished',
-        'subagent': {
-          'id': s.id,
-          'status': 'failed',
-          'error': lostSubagent,
-          'finishedAt': clock().millisecondsSinceEpoch,
-        },
-      });
-    }
-    notifyListeners();
-  }
+  Future<void> refreshSubagents() => subagentOps.refresh();
 
   /// Why a subagent the app saw at work is gone from the host.
-  static const lostSubagent = "Lost: the server's agent was restarted while this subagent was at work.";
+  static const lostSubagent = SubagentCoordinator.lost;
 
   /// Reloads everything after a server link came back without being able to replay what it missed (the buffer had
   /// moved on, or the server's host was restarted): the chat, subagents, approvals still waiting, and background runs.
@@ -312,60 +300,30 @@ class AgentController extends ChangeNotifier {
 
   /// Shows again what still waits for an answer, chat and subagents alike (`approvals_pending`), and forgets cards the
   /// host no longer waits on.
-  Future<void> restoreApprovals() async {
-    final pending = (await client.call<List>('approvals_pending'))
-        .whereType<Map>()
-        .map((m) => m.cast<String, dynamic>())
-        .toList();
-    features.replaceApprovals(pending);
-    final waiting = {
-      for (final r in pending.where((r) => r['type'] == 'subagent_approval_request')) r['subagentId'] as String?: r,
-    };
-    for (final s in subagentStore.all) {
-      final r = waiting[s.id];
-      if (r != null) {
-        subagentStore.applyRecord(r);
-      } else if (s.approval != null) {
-        subagentStore.applyRecord({
-          'type': 'subagent_approval_dismiss',
-          'subagentId': s.id,
-          'approvalId': s.approval!.approvalId,
-        });
-      }
-    }
-    notifyListeners();
-  }
+  Future<void> restoreApprovals() => subagentOps.restoreApprovals();
 
   /// Subagents of the open chat, oldest first.
-  List<SubagentState> get subagentsForCurrent => subagentStore.forParent(file: sessionFile, id: sessionId);
+  List<SubagentState> get subagentsForCurrent => subagentOps.forCurrent;
 
   /// Active subagents of other chats (for the cross-chat banner).
-  List<SubagentState> get subagentsElsewhere => subagentStore.runningElsewhere(file: sessionFile, id: sessionId);
+  List<SubagentState> get subagentsElsewhere => subagentOps.elsewhere;
 
   /// Stops a subagent gracefully ([force] aborts it immediately instead).
-  Future<void> stopSubagent(String id, {bool force = false}) =>
-      client.call('subagent_stop', {'subagentId': id, 'force': force});
+  Future<void> stopSubagent(String id, {bool force = false}) => subagentOps.stop(id, force: force);
 
   /// Queues a message for a running subagent; it is sent at the next safe boundary.
-  Future<void> queueSubagentMessage(String id, String text) =>
-      client.call('subagent_queue', {'subagentId': id, 'text': text});
+  Future<void> queueSubagentMessage(String id, String text) => subagentOps.queueMessage(id, text);
 
   Future<void> removeQueuedSubagentMessage(String id, String queueId) =>
-      client.call('subagent_queue_remove', {'subagentId': id, 'queueId': queueId});
+      subagentOps.removeQueuedMessage(id, queueId);
 
   Future<void> moveQueuedSubagentMessage(String id, String queueId, String direction) =>
-      client.call('subagent_queue_move', {'subagentId': id, 'queueId': queueId, 'direction': direction});
+      subagentOps.moveQueuedMessage(id, queueId, direction);
 
   /// Answers a subagent's approval request; [always] also allows the same
   /// action ([key]) for the rest of this app run, like the chat's approvals.
   Future<void> replySubagentApproval(String id, String approvalId, bool allow, {bool always = false, String? key}) =>
-      client.call('subagent_approval_reply', {
-        'subagentId': id,
-        'approvalId': approvalId,
-        'allow': allow,
-        'always': always,
-        'key': ?key,
-      });
+      subagentOps.replyApproval(id, approvalId, allow, always: always, key: key);
 
   /// The chat's plan: derived from the transcript, cached, with earlier plans the user dismissed.
   late final plans = PlanTracker(
@@ -521,6 +479,18 @@ class AgentController extends ChangeNotifier {
     stopTimeout: () => stopToSwitchTimeout,
   );
 
+  /// Loading the open chat's history, entry ids and summarized turns.
+  late final history = ChatHistory(
+    call: (type, args) => client.call<Object?>(type, args),
+    transcript: transcript,
+    sessionId: () => sessionId,
+    resetTranscript: _resetTranscript,
+    applyQueue: followUps.apply,
+    loadRoutingLog: _loadRoutingLog,
+    loadMemoryDecisions: () => _loadMemoryDecisions(),
+    notify: notifyListeners,
+  );
+
   /// Another chat shown read-only while the open chat (the one at work) works; null when the open chat is shown.
   ChatView? get viewing => navigator.viewing;
 
@@ -584,44 +554,7 @@ class AgentController extends ChangeNotifier {
 
   Future<List<SessionSummary>> listSessions() => navigator.listSessions();
 
-  Future<void> loadHistory() async {
-    final messages = await client.call<List>('messages');
-    _resetTranscript();
-    var added = 0;
-    for (final m in messages.cast<Map>()) {
-      transcript.addMessage(m.cast<String, dynamic>(), fromHistory: true);
-      // Home is already on screen: let a long chat land in pieces instead of one blocking loop (PERF-06).
-      if (++added % 120 == 0) await Future<void>.delayed(Duration.zero);
-    }
-    // Follow-ups still waiting (after a reconnect, or the app came back).
-    try {
-      final q = await client.call<Object?>('prompt_queue');
-      if (q is List) followUps.apply({'items': q});
-    } catch (_) {}
-    await _loadRoutingLog();
-    await _loadMemoryDecisions();
-    notifyListeners();
-  }
-
-  /// Fills in the entry id of a user message heard live (the host's echo carries one only when history is read), so a
-  /// rewind or fork names the turn itself. Skipped when the session changed, the transcript was reset/
-  /// replaced meanwhile, the user count differs, or the host is older.
-  Future<void> _fillEntryIds() async {
-    final users = entries.whereType<UserEntry>().toList();
-    if (users.isEmpty || users.every((e) => (e.entryId ?? '').isNotEmpty)) return;
-    final sid = sessionId;
-    final generation = transcript.generation;
-    try {
-      final ids = (await client.call<List>('user_entry_ids')).cast<String>();
-      if (sid != sessionId || generation != transcript.generation || ids.length != users.length) return;
-      for (var i = 0; i < users.length; i++) {
-        if ((users[i].entryId ?? '').isEmpty) users[i].entryId = ids[i];
-      }
-      notifyListeners();
-    } catch (_) {
-      // An older host: the message stays on the ordinal fallback.
-    }
-  }
+  Future<void> loadHistory() => history.load();
 
   // -------------------------------------------------------------------------
   // Agent memory (agent/src/memory.ts)
@@ -831,163 +764,55 @@ class AgentController extends ChangeNotifier {
     String? providerId,
   }) => modelStore.fetchProviderModels(api: api, baseUrl: baseUrl, apiKey: apiKey, providerId: providerId);
 
+  /// The chat's live event stream: turn, transcript, tools and compaction.
+  late final chatEvents = ChatEvents(
+    transcript: transcript,
+    turnStartedAt: () => turnStartedAt,
+    setTurnStartedAt: (value) => turnStartedAt = value,
+    onBusy: _setBusy,
+    onRunningTool: (tool) => runningTool = tool,
+    refreshStateQuietly: _refreshStateQuietly,
+    scheduleNotify: _scheduleNotify,
+    onSessionName: (name) => sessionName = name,
+    onThinkingLevel: (level) => thinkingLevel = level ?? thinkingLevel,
+  );
+
+  /// The host's record dispatcher: subagents, jobs, auth, memory, verification, routing and lifecycle.
+  late final hostRecords = HostRecords(
+    events: chatEvents,
+    subagents: subagentStore,
+    subagentNotifications: subagentNotifications,
+    models: modelStore,
+    jobs: jobStore,
+    features: features,
+    followUps: followUps,
+    memory: memory,
+    transcript: transcript,
+    sessionId: () => sessionId,
+    setTurnDone: () => turnStartedAt = null,
+    translate: (text) => translate(text),
+    scheduleNotify: _scheduleNotify,
+    notify: notifyListeners,
+    addNotice: _addNotice,
+    applyState: _applyState,
+    setVerifying: (command) => verifying = command,
+    addRouting: (decision, router) {
+      routingLog = [...routingLog, decision];
+      if (router != null) smartRouter = SmartRouterState.fromJson(router.cast<String, dynamic>());
+    },
+    fillEntryIds: history.fillEntryIds,
+    refreshProviders: refreshProviders,
+    resync: resync,
+    flushOffline: flushOffline,
+    isRemote: () => client.isRemote,
+    isReady: () => status == BootStatus.ready,
+    failHost: _failHost,
+  );
+
   // -------------------------------------------------------------------------
   // Event handling
 
-  void _onRecord(Map<String, dynamic> record) {
-    switch (record['type']) {
-      case 'event':
-        _onEvent((record['event'] as Map).cast<String, dynamic>());
-      case 'subagent_started' ||
-          'subagent_finished' ||
-          'subagent_event' ||
-          'subagent_status' ||
-          'subagent_queued' ||
-          'subagent_approval_request' ||
-          'subagent_approval_dismiss':
-        // The request this record ends, read before the store forgets it.
-        final subId = record['subagentId'] as String? ?? ((record['subagent'] as Map?)?['id'] as String?);
-        final before = subagentStore[subId ?? '']?.approval?.approvalId;
-        subagentStore.applyRecord(record);
-        final after = subagentStore[subId ?? '']?.approval?.approvalId;
-        final answered = record['type'] == 'subagent_approval_dismiss'
-            ? record['approvalId'] as String? ?? before
-            : (before != null && before != after ? before : null);
-        unawaited(subagentNotifications.syncRecord(record, answered));
-        _scheduleNotify();
-      case 'auth_prompt' || 'auth_event' || 'auth_dismiss':
-        modelStore.addAuthRecord(record);
-      case 'job':
-        jobStore.apply((record['job'] as Map).cast<String, dynamic>());
-        features.setJobsRunning(jobStore.running);
-        _scheduleNotify();
-      // The turn is over: its last reply shows how long it took.
-      case 'agent_done' when record['turnMs'] is num && record['retrying'] != true:
-        transcript.setLastTurnMs((record['turnMs'] as num).toInt());
-        turnStartedAt = null;
-        _scheduleNotify();
-        // A message heard live has no entry id yet: the host says them now that the turn is saved.
-        unawaited(_fillEntryIds());
-      // GripHub's model list changed on its daily refresh: reload the picker.
-      case 'models_changed':
-        unawaited(refreshProviders().catchError((_) {}));
-      case 'notice':
-        // Startup hints ("no models") are covered by the empty state; the rest
-        // (model fallback, triggers) are worth showing.
-        final message = record['message'] as String? ?? '';
-        // A request ended by a limit (the daily budget, the tool-call cap) is a stop the person has to act on, not a hint.
-        if (!message.startsWith('No models available')) _addNotice(message, error: limitStopOf(message) != null);
-      // The host changed session state on its own (e.g. a fallback model).
-      case 'prompt_queue':
-        followUps.apply(record);
-      case 'state':
-        _applyState((record['state'] as Map).cast<String, dynamic>());
-        notifyListeners();
-      // A memory proposal was made or decided (agent/src/memory.ts).
-      case 'memory_proposal':
-        final p = MemoryProposal((record['proposal'] as Map).cast<String, dynamic>());
-        memory.put(p);
-        notifyListeners();
-      // "ingat ini": kept at once, or refused (a secret, not a fact): said quietly in the chat.
-      case 'memory_saved':
-        final entry = (record['entry'] as Map?)?['text'] as String? ?? '';
-        _addNotice(translate('Remembered: {fact}').replaceAll('{fact}', entry));
-      case 'memory_refused':
-        _addNotice('${translate('Not remembered')}: ${translate(record['reason'] as String? ?? '')}');
-      // Self-verification's check started or ended (agent/src/verify.ts).
-      case 'verify' when record['sessionId'] == null || record['sessionId'] == sessionId:
-        verifying = record['phase'] == 'running' ? record['command'] as String? : null;
-        notifyListeners();
-      // A routing decision of the open chat, as it happened (agent/src/smartrouter.ts).
-      case 'routing' when record['sessionId'] == sessionId:
-        routingLog = [...routingLog, RoutingDecision((record['decision'] as Map).cast<String, dynamic>())];
-        final sr = record['smartRouter'];
-        if (sr is Map) smartRouter = SmartRouterState.fromJson(sr.cast<String, dynamic>());
-        notifyListeners();
-      case 'error':
-        _addNotice(readableError(record['message'] as String? ?? 'Error'), error: true);
-      // A server link that could not replay what it missed: reload instead.
-      case 'resync':
-        unawaited(resync());
-      // Back without a gap: what was typed meanwhile goes now. After a gap, resync sends it once the chat is reloaded.
-      case 'reconnected' when record['resync'] != true:
-        unawaited(flushOffline());
-      // On a server agent an exit is the link dropping, not the host: the client reconnects by itself.
-      case 'exit' when client.isRemote:
-        break;
-      case 'exit':
-        if (status == BootStatus.ready) {
-          status = BootStatus.failed;
-          bootError = 'The agent process stopped (code ${record['code']}).\n\n${client.stderrTail.join('\n')}';
-          _setBusy(false);
-          notifyListeners();
-        }
-    }
-  }
-
-  void _onEvent(Map<String, dynamic> e) {
-    switch (e['type']) {
-      case 'agent_start':
-        turnStartedAt ??= clock();
-        _setBusy(true);
-      case 'agent_settled':
-        _setBusy(false);
-        runningTool = null;
-        transcript.clearStreaming();
-        _refreshStateQuietly();
-      case 'message_start':
-        transcript.addMessage((e['message'] as Map).cast<String, dynamic>());
-      case 'message_update':
-        _applyDelta((e['assistantMessageEvent'] as Map).cast<String, dynamic>());
-      case 'message_end':
-        final message = (e['message'] as Map).cast<String, dynamic>();
-        if (message['role'] == 'assistant') {
-          transcript.finishAssistant(message);
-        }
-      case 'tool_execution_start':
-        transcript.startTool(e['toolCallId'] as String);
-        runningTool = e['toolName'] as String?;
-      case 'tool_execution_update':
-        final run = transcript.tool(e['toolCallId'] as String);
-        run.output = contentText((e['partialResult'] as Map?)?['content']);
-        run.imageJob = ImageJob.fromDetails((e['partialResult'] as Map?)?['details']) ?? run.imageJob;
-      case 'tool_execution_end':
-        final run = transcript.tool(e['toolCallId'] as String);
-        run.output = contentText((e['result'] as Map?)?['content']);
-        run.images = contentImageData((e['result'] as Map?)?['content']);
-        run.imageJob = ImageJob.fromDetails((e['result'] as Map?)?['details']) ?? run.imageJob;
-        run.details = ((e['result'] as Map?)?['details'] as Map?)?.cast<String, dynamic>();
-        run.status = e['isError'] == true ? ToolStatus.failed : ToolStatus.done;
-        runningTool = null;
-      // The older turns are being summarized; the line it adds runs a clock until compaction_end says how it went.
-      case 'compaction_start':
-        transcript.addEntry(CompactionEntry(
-          startedAt: clock(),
-          limit: e['reason'] == 'limit' ? (e['limit'] as num?)?.toInt() : null,
-        ));
-      case 'compaction_end':
-        final c = entries.whereType<CompactionEntry>().where((c) => c.running).lastOrNull;
-        if (c != null) {
-          final result = (e['result'] as Map?)?.cast<String, dynamic>();
-          c
-            ..running = false
-            ..took = c.startedAt == null ? null : clock().difference(c.startedAt!)
-            ..aborted = e['aborted'] == true
-            ..error = e['errorMessage'] as String?
-            ..tokensBefore = (result?['tokensBefore'] as num?)?.toInt()
-            ..tokensAfter = (result?['estimatedTokensAfter'] as num?)?.toInt()
-            ..credits = TranscriptStore.creditsOf(result?['griphubCost']);
-          transcript.bump();
-        }
-      case 'session_info_changed':
-        sessionName = e['name'] as String?;
-      case 'thinking_level_changed':
-        thinkingLevel = e['level'] as String? ?? thinkingLevel;
-      default:
-        return;
-    }
-    _scheduleNotify();
-  }
+  void _onRecord(Map<String, dynamic> record) => hostRecords.apply(record);
 
   /// Queues [files] to ride along with the next echoed user message: the echo may arrive before
   /// the send call returns, so the composer queues first and retracts on refusal; the queue drains
@@ -1012,17 +837,14 @@ class AgentController extends ChangeNotifier {
 
   /// The open chat's older turns that a summary replaced: the model no longer gets them, but the chat's file keeps
   /// them, so they can still be read. Empty for a chat never summarized.
-  Future<({List<ChatEntry> entries, Map<String, ToolRun> tools})> summarizedTurns() async {
-    final messages = await client.call<List>('summarized_messages');
-    final entries = <ChatEntry>[];
-    final tools = <String, ToolRun>{};
-    for (final m in messages.cast<Map>()) {
-      TranscriptStore.addSavedMessage(m.cast<String, dynamic>(), entries, tools);
-    }
-    return (entries: entries, tools: tools);
-  }
+  Future<({List<ChatEntry> entries, Map<String, ToolRun> tools})> summarizedTurns() => history.summarizedTurns();
 
-  void _applyDelta(Map<String, dynamic> d) => transcript.applyDelta(d);
+  void _failHost(int code) {
+    status = BootStatus.failed;
+    bootError = 'The agent process stopped (code $code).\n\n${client.stderrTail.join('\n')}';
+    _setBusy(false);
+    notifyListeners();
+  }
 
   void _addNotice(String text, {bool error = false}) => transcript.addNotice(text, error: error);
 
