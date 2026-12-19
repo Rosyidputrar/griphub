@@ -13,7 +13,9 @@ Versions that only carry maintenance (tests, build work) say so.
 
 ## Unreleased
 
-_Nothing yet._
+### Improved
+- **Open-source licenses page in Settings → About.** Shows the licenses of the Flutter packages in use, plus credits for the runtime bundled with the app: pi, the Termux packages, Flutter/Dart, the Geist font, Lucide, Simple Icons, and the Storyset illustrations.
+- **The privacy policy mentions the update check.** GitHub builds ask GitHub's public releases API at startup, every few hours, and when you tap Check for updates; only the app version is sent, never chats, files, or accounts. Google Play builds do not check.
 
 ---
 

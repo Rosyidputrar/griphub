@@ -17,21 +17,43 @@ String get _buildNumber {
 }
 
 void main() {
-  test('QA-13: RELEASE_NOTES.md and the unreleased changelog have user-facing entries', () {
+  test('QA-13: the release notes and both changelogs stay in step through the release cycle', () {
+    // Before a release the notes and the unreleased sections hold the same news. The release job versions the
+    // changelogs before it runs these tests (tool/release_notes.py stamp), so there the news sits in the newest version;
+    // after a release the notes are emptied (reset) and the unreleased sections are empty too. All three states pass.
+    final bullet = RegExp(r'^-\s+\S', multiLine: true);
     final notes = _read('RELEASE_NOTES.md');
-    expect(RegExp(r'^-\s+\S', multiLine: true).hasMatch(notes), isTrue,
-        reason: 'a release with no notes would publish a one-line body instead');
     expect(notes, contains('## Bahasa Indonesia'));
     expect(notes, contains('## English'));
 
-    final changelog = _read('CHANGELOG.md');
-    final start = changelog.indexOf('## Belum dirilis');
-    expect(start, greaterThan(-1));
-    final end = changelog.indexOf('\n---', start);
-    final section = changelog.substring(start, end < 0 ? changelog.length : end);
-    expect(RegExp(r'^-\s+\S', multiLine: true).hasMatch(section), isTrue,
-        reason: 'the APK changelog has nothing for the next release');
-    expect(section, isNot(contains('_Belum ada perubahan._')));
+    String section(String text, String heading) {
+      final start = text.indexOf('\n$heading\n');
+      expect(start, greaterThan(-1), reason: 'no "$heading" section');
+      final rest = text.substring(start + 1);
+      final end = RegExp(r'\n(?:## |---)').firstMatch(rest.substring(heading.length));
+      return end == null ? rest : rest.substring(0, heading.length + end.start);
+    }
+
+    String newestVersion(String text) {
+      final start = RegExp(r'^## v\d', multiLine: true).firstMatch(text)!.start;
+      final rest = text.substring(start);
+      final end = RegExp(r'\n(?:## |---)').firstMatch(rest.substring(3));
+      return end == null ? rest : rest.substring(0, 3 + end.start);
+    }
+
+    final id = _read('CHANGELOG.md');
+    final en = _read('CHANGELOG.en.md');
+    final waitingId = section(id, '## Belum dirilis');
+    final waitingEn = section(en, '## Unreleased');
+    // The "nothing yet" line only ever stands alone.
+    if (bullet.hasMatch(waitingId)) expect(waitingId, isNot(contains('_Belum ada perubahan._')));
+    if (bullet.hasMatch(waitingEn)) expect(waitingEn, isNot(contains('_Nothing yet._')));
+    expect(bullet.hasMatch(waitingEn), bullet.hasMatch(waitingId),
+        reason: 'the English changelog waits for the same release as the Indonesian one');
+    if (bullet.hasMatch(notes)) {
+      expect(bullet.hasMatch(waitingId) || bullet.hasMatch(newestVersion(id)), isTrue,
+          reason: 'the release notes have entries the APK changelog does not');
+    }
   });
 
   test('QA-09: the privacy policy discloses the GitHub update check in English and Indonesian', () {
