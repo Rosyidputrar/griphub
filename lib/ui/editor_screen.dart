@@ -81,9 +81,14 @@ class EditorScreen extends StatefulWidget {
     required this.agent,
     required this.path,
     this.line,
+    this.fs,
   });
   final AgentController agent;
   final String path;
+
+  /// The file system to edit through; null uses the agent's own. FilesScreen passes its fenced LocalFs so a link
+  /// out of the folder it is browsing cannot be opened or saved either.
+  final AgentFs? fs;
 
   /// 1-based line to put the cursor on after opening.
   final int? line;
@@ -132,6 +137,9 @@ class _EditorScreenState extends State<EditorScreen>
   /// agent wrote the file between the check above and the write (the comparison alone is a TOCTOU window).
   DateTime? _diskModified;
 
+  /// True when [_diskBytes] holds only the first [_headBytes] of a file too large to edit (read-only).
+  bool _headOnly = false;
+
   String get _name => widget.path.split('/').last;
   String get _ext =>
       _name.contains('.') ? _name.split('.').last.toLowerCase() : '';
@@ -152,10 +160,25 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
-  /// This phone's files, or the server's (server_agent.md, phase 5).
-  AgentFs get _fs => widget.agent.fs;
+  /// This phone's files, or the server's (server_agent.md, phase 5); a caller that fences the browse passes its own.
+  AgentFs get _fs => widget.fs ?? widget.agent.fs;
 
   Future<bool> _changedOnDisk() async {
+    // A file over the editable limit was only read as a head; comparing stat facts avoids loading the whole file again
+    // just to see whether it changed.
+    if (_headOnly) {
+      try {
+        final s = await _fs.stat(widget.path);
+        if (!s.exists) return false;
+        return s.size != _size ||
+            (s.modified != null && _diskModified != null && s.modified!.millisecondsSinceEpoch != _diskModified!.millisecondsSinceEpoch);
+      } on FileSystemException {
+        return false;
+      } on AgentError catch (e) {
+        if (e.code == 'ENOENT') return false;
+        rethrow;
+      }
+    }
     final known = _diskBytes;
     if (known == null) return false;
     try {
@@ -204,6 +227,7 @@ class _EditorScreenState extends State<EditorScreen>
     _invalidUtf8 = false;
     _bom = false;
     _readOnly = false;
+    _headOnly = false;
     _error = null;
     try {
       // Find out how big it is before reading: a huge file must never be loaded whole.
@@ -222,6 +246,7 @@ class _EditorScreenState extends State<EditorScreen>
       if (!mounted) return;
       _size = stat.exists ? stat.size : bytes.length;
       _diskBytes = bytes;
+      _headOnly = tooLarge;
       _diskModified = stat.exists ? stat.modified : null;
       if (looksBinaryContent(bytes)) {
         setState(() {
@@ -492,6 +517,7 @@ class _EditorScreenState extends State<EditorScreen>
   void _preview() => openTextPreview(
     context,
     widget.agent,
+    fs: _fs,
     title: _name,
     path: widget.path,
     source: () => _controller.text,

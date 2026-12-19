@@ -885,6 +885,13 @@ class _HostTile extends StatelessWidget {
                         [host.address, if (host.path != null) host.path!].join('  ·  '),
                         style: TextStyle(fontFamily: mono, fontSize: 11.5, color: p.muted),
                       ),
+                      if (host.fingerprint != null) ...[
+                        const SizedBox(height: 2),
+                        SelectableText(
+                          host.fingerprint!,
+                          style: TextStyle(fontFamily: mono, fontSize: 10.5, color: p.muted),
+                        ),
+                      ],
                     ],
                   ),
                 ),

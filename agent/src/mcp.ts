@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import { readSecureJson, writeSecureJson } from "./secure.js";
 import { untrusted } from "./untrusted.js";
+import { isLoopbackHost } from "./netutil.js";
 
 export interface McpServerConfig {
 	id: string;
@@ -74,12 +75,6 @@ export function mcpEnv(s: Pick<McpServerConfig, "env">): Record<string, string> 
 	// Explicit values from the server's config win, and only those are added beyond the list above.
 	for (const [key, value] of Object.entries(s.env ?? {})) if (typeof value === "string" && value) env[key] = value;
 	return env;
-}
-
-/** Whether [host] is this machine (`localhost`, a loopback address), where plain http does not leave the device. */
-function isLoopbackHost(host: string): boolean {
-	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
-	return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h);
 }
 
 /** The URL an MCP http server is allowed to use: http(s) only, and plain http only on this machine (AGT-06). */

@@ -72,12 +72,20 @@ test("download then run without a pipe is risky", () => {
 });
 
 test("exec, deletion and write shapes are risky", () => {
-	for (const command of ["find . -exec rm {} ;", "find . -delete", "echo x | xargs rm", 'eval "rm -rf src"', "truncate -s0 src/a.ts"]) {
+	for (const command of ["find . -exec rm {} ;", "find . -delete", "find . -fprintf /tmp/x %p", "find . -okdir rm {} ;", "echo x | xargs rm", 'eval "rm -rf src"', "truncate -s0 src/a.ts"]) {
 		assert.equal(riskOf("bash", { command }, project), HARD, command);
 	}
 	for (const command of ["sed -i s/a/b/ src/a.ts", "mv src/a.ts src/b.ts", "chmod 777 src/a.ts", "chown me src/a.ts"]) {
 		assert.equal(riskOf("bash", { command }, project), WRITE, command);
 	}
+});
+
+test("a newline is a command separator: a read-looking first line does not hide the next command", () => {
+	for (const command of ["pwd\nchmod +x src/a.ts", "pwd\nmv src/a.ts src/b.ts", "pwd\nsed -i s/a/b/ src/a.ts", "pwd\nchmod 600 /etc/shadow", "echo a\\\nchmod 600 /etc/shadow", "pwd\nFOO=1 mv src/a.ts src/b.ts", "pwd\neval \"rm -rf src\"", "pwd\nxargs rm a"]) {
+		assert.notEqual(riskOf("bash", { command }, project), null, command);
+	}
+	// A plain multi-line read still passes.
+	assert.equal(riskOf("bash", { command: "pwd\nls -la" }, project), null);
 });
 
 test("writes outside the project are risky, however they are written", () => {

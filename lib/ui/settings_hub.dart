@@ -2,13 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:simple_icons/simple_icons.dart';
 
 import '../agent/agent_controller.dart';
 import '../agent/integrations.dart' show AppSettings;
+import '../agent/platform_channels.dart';
 import '../agent/pricing.dart';
 import '../agent/updater.dart';
 import 'accounts_screen.dart';
@@ -729,7 +729,7 @@ class _NotificationRow extends StatefulWidget {
 }
 
 class _NotificationRowState extends State<_NotificationRow> with WidgetsBindingObserver {
-  static const _channel = MethodChannel('griphub/agent');
+  static const _channel = PlatformChannels.agent;
 
   bool? _enabled;
 

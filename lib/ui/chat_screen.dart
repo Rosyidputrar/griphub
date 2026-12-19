@@ -659,17 +659,37 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _prefill(String text, {List<SentAttachment> files = const []}) {
+  void _prefill(String text, {List<SentAttachment>? files}) {
     input.text = text;
     input.selection = TextSelection.collapsed(offset: text.length);
-    // An edited or forked message keeps the pictures/files it was sent with: the copies are still on disk.
-    if (files.isNotEmpty) {
+    // An edited or forked message keeps the pictures/files it was sent with: the copies are still on disk. An empty
+    // list still replaces whatever the composer held before, so attachments from another message cannot be sent along.
+    if (files != null) {
       attachments
         ..clear()
         ..addAll([for (final f in files) Attachment(f.path, f.name, mime: f.mime)]);
       _saveFiles();
     }
     focus.requestFocus();
+  }
+
+  /// The attachment paths the composer can read: the copies are on this phone for a phone agent, but on the server for
+  /// a server agent. Download those once to the phone cache so sending them again uploads them like any attachment.
+  /// Returns the attachments kept, and how many could not be fetched (gone on the server, or offline).
+  Future<({List<SentAttachment> files, int lost})> _localAttachments(List<SentAttachment> files) async {
+    if (files.isEmpty || agent.fs.isLocal) return (files: files, lost: 0);
+    final out = <SentAttachment>[];
+    var lost = 0;
+    for (final f in files) {
+      try {
+        final local = await agent.fs.toPhoneFile(f.path);
+        out.add((path: local, name: f.name, mime: f.mime, size: f.size));
+      } catch (_) {
+        // Gone on the server: leave it out rather than put a path the phone cannot read in the composer.
+        lost++;
+      }
+    }
+    return (files: out, lost: lost);
   }
 
   /// Long-press on one of your messages: edit & resend, fork, copy.
@@ -729,7 +749,14 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       final text = how == 'edit' ? await agent.editMessage(entryId) : await agent.forkAt(entryId);
       final shown = text.isEmpty ? entry.text : text;
-      _prefill(stripAttachedNote(shown), files: entry.attachments);
+      final local = await _localAttachments(entry.attachments);
+      if (!mounted) return;
+      _prefill(stripAttachedNote(shown), files: local.files);
+      if (local.lost > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('{n} attachments could not be loaded').replaceAll('{n}', '${local.lost}'))),
+        );
+      }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
     } finally {

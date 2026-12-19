@@ -72,7 +72,7 @@ const READ_ONLY = new Set(["read", "grep", "find", "ls", "web_search", "web_fetc
 const RISKY_BASH = [
 	/\brm\b[^;&|]*(-[a-z]*r|-[a-z]*f|--recursive|--force)/i,
 	/\bgit\b[^;&|]*\b(push|reset\s+--hard|clean\s+-[a-z]*f|checkout\s+--\s|branch\s+-D|rebase)\b/i,
-	/\bfind\b[^;&|]*\s-(?:delete|exec|execdir|ok)\b/i,
+	/\bfind\b[^;&|]*\s-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b/i,
 	/\b(vercel|netlify|wrangler|firebase)\b.*\b(deploy|--prod)\b/i,
 	/\bnpm\s+publish\b|\bpip\s+upload\b|\btwine\s+upload\b/i,
 	/\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba)?sh\b/i,
@@ -91,9 +91,9 @@ const RISKY_BASH = [
 	// An interpreter handed code on its command line: `bash -c`, `python3 -c`, `node -e`, `perl -e`, `ruby -e`.
 	/\b(?:ba|z|da|k|a)?sh\b[^;&|]*\s-[a-z]*c\b/i,
 	/\b(?:python[0-9.]*|node|deno|perl|ruby|php|lua)\b[^;&|]*(?:-[a-z]*[cer]|--eval)\b/i,
-	/(?:^|[;&|]\s*)eval\s/i,
+	/(?:^|[;&|\n]\s*)eval\s/i,
 	// `xargs` turns input into commands; `find -exec` is above.
-	/(?:^|[;&|]\s*)xargs\b/i,
+	/(?:^|[;&|\n]\s*)xargs\b/i,
 ];
 
 /**
@@ -162,6 +162,18 @@ const SECRET_BASH = [
 	// The agent's own state, even when the agent folder is set somewhere else (AGT-05).
 	/(?:^|[/\\])AGENTS\.md\b|(?:^|[/\\])skills[/\\]|(?:^|[/\\])mcp\.json\b|\b(?:GRIPHUB_DIR|PI_CODING_AGENT_DIR)\b/i,
 	/\$\{?(GITHUB_TOKEN|GH_TOKEN|VERCEL_TOKEN|CLOUDFLARE_API_TOKEN)\b/,
+	// Git's auth header is exported as GIT_CONFIG_VALUE_0 (integrations.ts): printing it is base64-decoding the token.
+	/\bGIT_CONFIG_(?:VALUE_\d+|KEY_\d+|COUNT)\b/,
+	// Reading the process environment names every token at once. A bare `env`/`set`/`export -p`/`declare -p` prints
+	// them all, with any leading assignments or env flags; `env | ...` and `env >` are the shapes the old rule knew.
+	/(?:^|[\n;&|])\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:env(?:\s+-[^\s;&|]+)*|set|export(?:\s+-p)?|declare(?:\s+-[a-zA-Z]*[xp]))\s*(?:$|[\n;&|])/,
+	// Programs that read the environment themselves, e.g. `node -p process.env.GITHUB_TOKEN` (AGT-01). Only an
+	// interpreter call, not `grep process.env src` (which is an ordinary search of source code).
+	/\b(?:node|deno|bun|python[0-9.]*|perl|ruby|php|lua)\b[^;&|]*\b(?:process\.env|os\.environ)\b/i,
+	// `git config` read forms include the extraheader from GIT_CONFIG_* and would print the token: --list/-l*, and a
+	// read of the header key itself (`git config http.https://github.com/.extraheader`). `--get user.name` is fine.
+	/\bgit\b[^;&|]*\bconfig\b[^;&|]*(?:\s(?:-l[a-z]*|--list|--show-origin|--show-scope)\b)/i,
+	/\bgit\b[^;&|]*\bconfig\b[^;&|]*(?:--get(?:-all|-regexp)?\s+\S*|\s)(?:http\.\S*\.extraheader|extraheader|credential\.)/i,
 	/\bprintenv\b|\benv\s*(\||>)/,
 ];
 
@@ -207,14 +219,15 @@ const READ_ONLY_BASH =
 	/^\s*(?:pwd|ls|cat|head|tail|grep|rg|wc|stat|file|du|df|which|whoami|id|uname|date|echo|printf|sort|uniq|cut|diff|comm|tr|column|tree|find)\b|^\s*git\s+(?:status|diff|log|show|rev-parse|blame|grep|ls-files|describe|remote(?:\s+-v)?|branch(?:\s+--list)?)\b/i;
 
 function isReadOnlyBash(command: string): boolean {
-	return !/[;&|<>`]|\$\(/.test(command) && READ_ONLY_BASH.test(command.trim());
+	// A newline is a command separator too: `pwd\nchmod ...` is two commands, not one plain read.
+	return !/[;&|<>`\r\n]|\$\(/.test(command) && READ_ONLY_BASH.test(command.trim());
 }
 
 /** Commands that change files or permissions; asked in ask_risky, refused in deny_risky. */
 const WRITE_BASH = [
 	/\btruncate\b/i,
 	/\bsed\b[^;&|]*\s-i\b/i,
-	/(?:^|[;&|]\s*)mv\s/i,
+	/(?:^|[;&|\n]\s*)(?:[A-Za-z_]\w*=\S*\s+)*mv\s/i,
 	/\b(?:chmod|chown)\b/i,
 ];
 
@@ -292,7 +305,7 @@ function riskyDownloadRun(command: string): boolean {
 		/\bcurl\b[^;&|]*(?:\s-o\s|\s--output(?:\s|=)|\s-O(?:\s|$)|\s--output-document(?:\s|=))/i.test(command) ||
 		/\bwget\b[^;&|]*/i.test(command);
 	if (!saves) return false;
-	return /(?:^|[;&|]\s*|\s)(?:(?:ba|z|da|k|a)?sh|source|\.)\s+\S+|\bchmod\b[^;&|]*\+x\b|(?:^|[;&|]\s*)\.\/\S+/i.test(command);
+	return /(?:^|[;&|\n]\s*|\s)(?:(?:ba|z|da|k|a)?sh|source|\.)\s+\S+|\bchmod\b[^;&|]*\+x\b|(?:^|[;&|\n]\s*)\.\/\S+/i.test(command);
 }
 
 /** Characters pi turns into a plain space before it looks at a path. */

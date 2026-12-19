@@ -29,6 +29,9 @@ class SshHost {
   int get port => json['port'] as int? ?? 22;
   String get user => json['user'] as String;
   String? get path => json['path'] as String?;
+
+  /// SHA256 of the pinned host key, so the user can compare it with what the server prints on first connect.
+  String? get fingerprint => json['fingerprint'] as String?;
   String get address => port == 22 ? '$user@$host' : '$user@$host:$port';
 }
 

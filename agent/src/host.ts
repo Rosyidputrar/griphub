@@ -14,6 +14,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdir as readdirAsync, readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -1874,34 +1875,40 @@ function snippetAround(text: string, needle: string, width = 140): string {
 
 /**
  * Chats whose messages mention [needle], read from this host's chat files only. One line of the transcript comes with
- * each so the app can say why it matched; a file is never read whole into the answer.
+ * each so the app can say why it matched; a file is never read whole into the answer. Async and bounded: the host keeps
+ * streaming while a search runs, and a large history cannot make every keystroke read the whole sessions folder.
  */
-function searchSessions(needle: string, limit = 60) {
+async function searchSessions(needle: string, limit = 60) {
 	const q = needle.trim().toLowerCase();
 	if (!q) return [];
 	const files: string[] = [];
-	const walk = (dir: string, depth = 0) => {
-		if (depth > 4) return;
+	const walk = async (dir: string, depth: number): Promise<void> => {
+		if (depth > 4 || files.length >= 5000) return;
 		let list;
 		try {
-			list = readdirSync(dir, { withFileTypes: true });
+			list = await readdirAsync(dir, { withFileTypes: true });
 		} catch {
 			return;
 		}
 		for (const e of list) {
+			if (files.length >= 5000) return;
 			const path = join(dir, e.name);
-			if (e.isDirectory()) walk(path, depth + 1);
+			if (e.isDirectory()) await walk(path, depth + 1);
 			else if (e.isFile() && e.name.endsWith(".jsonl")) files.push(path);
 		}
 	};
-	walk(sessionsDir());
+	await walk(sessionsDir(), 0);
 	const hits: { path: string; snippet: string; at: number }[] = [];
+	// Read at most this many bytes of chat files per search, so one keystroke cannot scan the whole sessions folder.
+	let budget = 64 * 1024 * 1024;
 	for (const path of files) {
 		let raw: string;
 		try {
-			// A huge chat is skipped rather than blocking the host while the person types.
-			if (statSync(path).size > 32 * 1024 * 1024) continue;
-			raw = readFileSync(path, "utf8");
+			// A huge chat is skipped rather than read whole while the person types.
+			const size = (await statAsync(path)).size;
+			if (size > 32 * 1024 * 1024 || size > budget) continue;
+			budget -= size;
+			raw = await readFileAsync(path, "utf8");
 		} catch {
 			continue;
 		}
@@ -1921,6 +1928,7 @@ function searchSessions(needle: string, limit = 60) {
 			break;
 		}
 		if (found) hits.push({ path, ...found });
+		if (budget <= 0) break;
 	}
 	// Newest first, so a cap keeps the chats the person is most likely looking for.
 	hits.sort((a, b) => b.at - a.at);

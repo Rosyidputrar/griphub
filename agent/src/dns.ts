@@ -7,6 +7,7 @@
 
 import dns from "node:dns";
 import { isIP } from "node:net";
+import { isLoopbackHost } from "./netutil.js";
 
 export type DnsMode = "system" | "cloudflare" | "google" | "custom";
 
@@ -29,12 +30,6 @@ let endpoint: string | null = null;
 /** Hostname of a custom DoH endpoint: always resolved via system DNS (below). */
 let endpointHost: string | null = null;
 const cache = new Map<string, { addresses: { address: string; family: number }[]; expires: number }>();
-
-/** Whether [host] is this machine, where plain http does not leave the device. */
-function isLoopbackHost(host: string): boolean {
-	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
-	return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h);
-}
 
 /** Error message for a custom DoH URL, or null when it is usable. Empty means "off". */
 export function validateCustomDohUrl(url: string): string | null {

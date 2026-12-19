@@ -16,6 +16,7 @@ import { Type } from "typebox";
 import { Agent, fetch as undiciFetch } from "undici";
 import { KeyError, withKeys } from "./keyring.js";
 import { untrusted } from "./untrusted.js";
+import { isLoopbackHost } from "./netutil.js";
 
 const UA =
 	"Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36";
@@ -646,7 +647,7 @@ export function isPrivateAddress(ip: string): boolean {
 	return false;
 }
 
-type Resolve = (host: string) => Promise<string[]>;
+export type Resolve = (host: string) => Promise<string[]>;
 
 /**
  * Every address [host] resolves to, through the same lookup the connection will use. `dns.lookup` is read at call
@@ -668,7 +669,7 @@ export async function assertPublicUrl(url: URL, resolve: Resolve = resolveAll): 
 		if (isPrivateAddress(host)) throw refuse();
 		return [host];
 	}
-	if (host === "localhost" || host.endsWith(".localhost")) throw refuse();
+	if (isLoopbackHost(host)) throw refuse();
 	const addresses = await resolve(host);
 	// Any private answer refuses it: a name that is public for one lookup and private for the next is the attack.
 	if (addresses.length === 0 || addresses.some(isPrivateAddress)) throw refuse();
@@ -741,65 +742,126 @@ type DispatcherFactory = (addresses: string[]) => Agent;
 
 const MAX_REDIRECTS = 10;
 
+/**
+ * Fetches a public https URL with the same fence as web_fetch: every hop's DNS answer is checked and the connection is
+ * pinned to the addresses that were checked (no DNS rebinding, no redirect to a private address or plain http), and a
+ * URL that visibly carries a credential is refused before anything is sent. The body is read through [onResponse]
+ * before the agents are closed.
+ */
+export async function fetchPublic(
+	url: string,
+	opts: {
+		onResponse: (res: Response, finalUrl: URL) => Promise<void>;
+		signal?: AbortSignal;
+		timeoutMs?: number;
+		headers?: Record<string, string>;
+		/** Check every hop's URL for a visible credential (web_fetch's DLP rule). Default: on. */
+		checkSecret?: boolean;
+		/** Allow plain http when the host is loopback (a skill served from this phone). Default: off. */
+		allowHttpLoopback?: boolean;
+		deps?: { fetch?: typeof fetch; resolve?: Resolve; dispatcher?: DispatcherFactory };
+	},
+): Promise<void> {
+	const doFetch = opts.deps?.fetch ?? (undiciFetch as unknown as typeof fetch);
+	const makeDispatcher = opts.deps?.dispatcher ?? createPinnedAgent;
+	const checkSecret = opts.checkSecret !== false;
+	const ctrl = new AbortController();
+	const timeoutMs = opts.timeoutMs ?? 60_000;
+	const timer = setTimeout(() => ctrl.abort(new Error(`request timed out after ${timeoutMs} ms`)), timeoutMs);
+	const onCallerAbort = () => ctrl.abort(opts.signal?.reason);
+	if (opts.signal) {
+		if (opts.signal.aborted) ctrl.abort(opts.signal.reason);
+		else opts.signal.addEventListener("abort", onCallerAbort, { once: true });
+	}
+	const agents: Agent[] = [];
+	try {
+		// Redirects are followed here, one hop at a time, so that every address is looked at before it is fetched: an
+		// attacker's page that answers 302 to http://169.254.169.254/ would otherwise be followed inside fetch.
+		let target = new URL(url);
+		for (let hop = 0; ; hop++) {
+			if (checkSecret) assertNoSecretInUrl(target);
+			const loopback = opts.allowHttpLoopback === true && (target.protocol === "http:" || target.protocol === "https:") && isLoopbackHost(target.hostname);
+			let dispatcher: Agent | undefined;
+			if (!loopback) {
+				// Resolve once, check every answer, then pin the connection to those addresses: a name that answers
+				// publicly here and privately at connect time (DNS rebinding) must not get a second, unchecked lookup.
+				const addresses = await assertPublicUrl(target, opts.deps?.resolve);
+				// Plain http to a public host is read and forwarded by anything on the way, so it is not fetched (NET-13).
+				if (target.protocol === "http:") {
+					throw new Error(`only https addresses are fetched; ${target.hostname} over plain http could be read or changed on the way. Use https.`);
+				}
+				dispatcher = makeDispatcher(addresses);
+				agents.push(dispatcher);
+			}
+			const res = (await doFetch(target.href, {
+				headers: opts.headers ?? { "User-Agent": UA },
+				redirect: "manual",
+				signal: ctrl.signal,
+				...(dispatcher ? { dispatcher } : {}),
+			} as RequestInit)) as unknown as Response;
+			let location: string | null;
+			try {
+				location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+				if (!location) {
+					await opts.onResponse(res, target);
+					return;
+				}
+				if (hop >= MAX_REDIRECTS) throw new Error(`stopped after ${MAX_REDIRECTS} redirects`);
+			} finally {
+				// On a redirect, an error in onResponse, or the redirect limit, leave no unread body behind: an agent
+				// holding an unconsumed stream never finishes its graceful close().
+				if (!res.bodyUsed) await res.body?.cancel().catch(() => {});
+			}
+			target = new URL(location, target);
+		}
+	} finally {
+		clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onCallerAbort);
+		// Agents hold sockets; close them only after the body above has been read. A graceful close can wait for a
+		// stream that is not drained (for example after an abort), so bound it and force the rest.
+		await Promise.allSettled(
+			agents.map(async (a) => {
+				await new Promise<void>((resolve) => {
+					const t = setTimeout(resolve, 1000);
+					a.close().then(
+						() => {
+							clearTimeout(t);
+							resolve();
+						},
+						() => {
+							clearTimeout(t);
+							resolve();
+						},
+					);
+				});
+				await a.destroy?.().catch(() => {});
+			}),
+		);
+	}
+}
+
 export async function webFetch(
 	url: string,
 	signal?: AbortSignal,
 	deps: { fetch?: typeof fetch; resolve?: Resolve; dispatcher?: DispatcherFactory } = {},
 ) {
 	if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-	const doFetch = deps.fetch ?? (undiciFetch as unknown as typeof fetch);
-	const makeDispatcher = deps.dispatcher ?? createPinnedAgent;
-	// The caller may never abort, so cap the wait at 60s (combined with the
-	// caller's signal) and the body at 5 MB: the tool pages the text
-	// afterwards anyway (max 60k chars per call), so nothing is lost.
-	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(new Error("web_fetch timed out after 60 seconds")), 60_000);
-	const onCallerAbort = () => ctrl.abort(signal?.reason);
-	if (signal) {
-		if (signal.aborted) ctrl.abort(signal.reason);
-		else signal.addEventListener("abort", onCallerAbort, { once: true });
-	}
-	let res: Response;
-	let raw: string;
-	const agents: Agent[] = [];
-	try {
-		// Redirects are followed here, one hop at a time, so that every address is looked at before it is fetched: an
-		// attacker's page that answers 302 to http://169.254.169.254/ would otherwise be followed inside fetch.
-		let target = new URL(url);
-		assertNoSecretInUrl(target);
-		for (let hop = 0; ; hop++) {
-			// Resolve once, check every answer, then pin the connection to those addresses: a name that answers
-			// publicly here and privately at connect time (DNS rebinding) must not get a second, unchecked lookup.
-			const addresses = await assertPublicUrl(target, deps.resolve);
-			// Plain http to a public host is read and forwarded by anything on the way, so it is not fetched (NET-13).
-			// Local addresses already failed the check above; nothing on this machine is fetched here anyway.
-			if (target.protocol === "http:") {
-				throw new Error(`web_fetch only fetches https addresses; ${target.hostname} over plain http could be read or changed on the way. Use https.`);
-			}
-			const dispatcher = makeDispatcher(addresses);
-			agents.push(dispatcher);
-			res = (await doFetch(target.href, {
-				headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5" },
-				redirect: "manual",
-				signal: ctrl.signal,
-				dispatcher,
-			} as RequestInit)) as unknown as Response;
-			const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-			if (!location) break;
-			if (hop >= MAX_REDIRECTS) throw new Error(`web_fetch stopped after ${MAX_REDIRECTS} redirects`);
-			await res.body?.cancel().catch(() => {});
-			target = new URL(location, target);
-		}
-		const type = res.headers.get("content-type") ?? "";
-		raw = await readCapped(res, 5_000_000);
-		// `res.url` is empty for a response built by hand; the page's own address is the last hop.
-		return finishFetch(res, type, raw, target.href);
-	} finally {
-		clearTimeout(timer);
-		signal?.removeEventListener("abort", onCallerAbort);
-		// Agents hold sockets; close them only after the body above has been read.
-		await Promise.allSettled(agents.map((a) => a.close()));
-	}
+	let page: { url: string; status: number; contentType: string; title: string; text: string } | undefined;
+	// The caller may never abort, so cap the wait at 60s (combined with the caller's signal) and the body at 5 MB: the
+	// tool pages the text afterwards anyway (max 60k chars per call), so nothing is lost.
+	await fetchPublic(url, {
+		signal,
+		timeoutMs: 60_000,
+		headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5" },
+		deps,
+		onResponse: async (res, finalUrl) => {
+			const type = res.headers.get("content-type") ?? "";
+			const raw = await readCapped(res, 5_000_000);
+			// `res.url` is empty for a response built by hand; the page's own address is the last hop.
+			page = finishFetch(res, type, raw, finalUrl.href);
+		},
+	});
+	return page!;
 }
 
 function finishFetch(res: Response, type: string, raw: string, finalUrl: string) {
@@ -1119,6 +1181,10 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				// Checked before Search1API sees the URL: the crawler runs on the provider's servers, so an internal
 				// address (or a URL carrying a token) must not leave this machine at all.
 				assertNoSecretInUrl(new URL(normalized));
+				// The crawler only takes https too (NET-13); plain http to a public host would be read on the way.
+				if (new URL(normalized).protocol === "http:") {
+					throw new Error(`web_fetch only fetches https addresses; ${new URL(normalized).hostname} over plain http could be read or changed on the way. Use https.`);
+				}
 				await assertPublicUrl(new URL(normalized));
 				if (k.s1Crawl && k.s1.length) {
 					try {
@@ -1165,8 +1231,11 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				if (!k.s1.length) throw new Error("No Search1API key. Add one in Settings > Web & DNS.");
 				if (!k.s1Screenshot) throw new Error("Screenshots are turned off in Settings > Web & DNS.");
 				const url = /^https?:\/\//i.test(params.url) ? params.url : `https://${params.url}`;
-				// Same check as web_fetch: the renderer is a third party, so internal URLs and tokens stay here.
+				// Same check as web_fetch: the renderer is a third party, so internal URLs, plain http and tokens stay here.
 				assertNoSecretInUrl(new URL(url));
+				if (new URL(url).protocol === "http:") {
+					throw new Error(`web_screenshot only takes https addresses; ${new URL(url).hostname} over plain http could be read or changed on the way. Use https.`);
+				}
 				await assertPublicUrl(new URL(url));
 				const shot = await s1Screenshot(
 					url,

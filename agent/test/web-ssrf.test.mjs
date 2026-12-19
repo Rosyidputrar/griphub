@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { Agent, fetch as undiciFetch } from "undici";
 import { bundle } from "./helpers.mjs";
 
-const { isPrivateAddress, assertPublicUrl, webFetch, pinnedLookup, assertNoSecretInUrl, webTools } = await bundle("web");
+const { isPrivateAddress, assertPublicUrl, fetchPublic, webFetch, pinnedLookup, assertNoSecretInUrl, webTools } = await bundle("web");
 
 test("which addresses are private", () => {
 	for (const ip of [
@@ -200,11 +200,79 @@ test("web_fetch and web_screenshot refuse internal URLs before the crawler or re
 	const keys = { s1: ["test-key"], s1Crawl: true, s1Screenshot: true, s1Search: false, tinyfish: [], tinyfishSearch: false, brave: [], tavily: [], openaiSearch: false, anthropicSearch: false };
 	const tools = webTools(() => keys, () => "/tmp");
 	const byName = (name) => tools.find((t) => t.name === name);
-	await assert.rejects(byName("web_fetch").execute("id", { url: "http://127.0.0.1:9200/" }), /private or local/);
-	await assert.rejects(byName("web_fetch").execute("id", { url: "http://169.254.169.254/latest/meta-data/" }), /private or local/);
-	await assert.rejects(byName("web_screenshot").execute("id", { url: "http://[::1]:3000/" }), /private or local/);
+	await assert.rejects(byName("web_fetch").execute("id", { url: "https://127.0.0.1:9200/" }), /private or local/);
+	await assert.rejects(byName("web_fetch").execute("id", { url: "https://169.254.169.254/latest/meta-data/" }), /private or local/);
+	await assert.rejects(byName("web_screenshot").execute("id", { url: "https://[::1]:3000/" }), /private or local/);
+	await assert.rejects(byName("web_fetch").execute("id", { url: "http://127.0.0.1:9200/" }), /https/);
+	await assert.rejects(byName("web_screenshot").execute("id", { url: "http://[::1]:3000/" }), /https/);
 	await assert.rejects(
 		byName("web_fetch").execute("id", { url: "https://public.example/page?token=0123456789abcdef0123456789abcdef" }),
 		/credential/,
 	);
+});
+
+test("web_fetch refuses plain http to a public host before Search1API's crawler sees it (NET-13)", async () => {
+	const keys = { s1: ["test-key"], s1Crawl: true, s1Screenshot: false, s1Search: false, tinyfish: [], tinyfishSearch: false, brave: [], tavily: [], openaiSearch: false, anthropicSearch: false };
+	const tools = webTools(() => keys, () => "/tmp");
+	const fetchTool = tools.find((t) => t.name === "web_fetch");
+	await assert.rejects(fetchTool.execute("id", { url: "http://93.184.216.34/page" }), /https/);
+});
+
+test("a redirect hop that carries a credential in its URL is refused (DLP on every hop)", async () => {
+	const { fetchFn } = fake({
+		"https://a.example/start": [301, "https://b.example/page?token=0123456789abcdef0123456789abcdef"],
+	});
+	await assert.rejects(
+		webFetch("https://a.example/start", undefined, { fetch: fetchFn, resolve: publicOnly }),
+		/credential/,
+	);
+});
+
+test("fetchPublic cancels an unread body and bounds the wait for a stuck connection", async () => {
+	let canceled = 0;
+	let destroyed = 0;
+	const fetch = async () =>
+		new Response(
+			new ReadableStream({
+				pull(c) {
+					c.enqueue(new Uint8Array(1024));
+				},
+				cancel() {
+					canceled++;
+				},
+			}),
+			{ status: 200 },
+		);
+	const dispatcher = () => ({ close: () => new Promise(() => {}), destroy: async () => void destroyed++ });
+	const started = Date.now();
+	await assert.rejects(
+		fetchPublic("https://a.example/x", { deps: { fetch, resolve: publicOnly, dispatcher }, onResponse: async () => { throw new Error("boom"); } }),
+		/boom/,
+	);
+	assert.equal(canceled, 1, "the unread body was cancelled");
+	assert.equal(destroyed, 1, "the stuck agent was destroyed");
+	assert.ok(Date.now() - started < 5000, "the close did not hang");
+});
+
+test("a redirect loop cancels every response body", async () => {
+	let canceled = 0;
+	let fetches = 0;
+	const fetch = async () => {
+		fetches++;
+		return new Response(
+			new ReadableStream({
+				pull(c) {
+					c.enqueue(new Uint8Array(1));
+				},
+				cancel() {
+					canceled++;
+				},
+			}),
+			{ status: 302, headers: { location: "https://a.example/x" } },
+		);
+	};
+	const dispatcher = () => ({ close: async () => {}, destroy: async () => {} });
+	await assert.rejects(fetchPublic("https://a.example/x", { deps: { fetch, resolve: publicOnly, dispatcher } }), /stopped after 10 redirects/);
+	assert.equal(fetches, 11);
+	assert.equal(canceled, 11);
 });

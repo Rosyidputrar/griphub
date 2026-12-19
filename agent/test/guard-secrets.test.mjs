@@ -98,11 +98,24 @@ test("bash that names the secrets or prints the environment is asked about", () 
 		"cat ~/.pypirc",
 		"cat ~/.pi/agent/AGENTS.md",
 		"cat ~/.pi/agent/griphub/mcp.json",
+		// AGT-01: the token also rides in GIT_CONFIG_VALUE_0, and a bare env/set prints every token at once.
+		"env",
+		"set",
+		" env",
+		"env -0",
+		"FOO=1 env",
+		"declare -p",
+		"echo $GIT_CONFIG_VALUE_0",
+		"git config --list",
+		"git config -lz",
+		"git config http.https://github.com/.extraheader",
+		"git config --get http.https://github.com/.extraheader",
+		"node -p process.env.GITHUB_TOKEN",
 	]) {
 		assert.equal(riskOf("bash", { command }, project), "This command can read sign-in secrets", command);
 		assert.equal(riskOf("background_job", { command }, project), "This command can read sign-in secrets", command);
 	}
-	for (const command of ["npm test", "env FOO=1 node a.js", "ls -la", "git status", "echo hello"]) {
+	for (const command of ["npm test", "env FOO=1 node a.js", "ls -la", "git status", "echo hello", "grep -rn process.env src", "git config --get user.name"]) {
 		assert.equal(riskOf("bash", { command }, project), null, command);
 	}
 });

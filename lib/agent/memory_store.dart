@@ -17,8 +17,9 @@ class MemoryStore {
   /// Keeps a proposal from a live host record (made or decided outside a screen).
   void put(MemoryProposal proposal) => proposals[proposal.id] = proposal;
 
-  /// Re-reads the proposals carried by the open chat's tool results.
-  Future<void> loadDecisions(Map<String, ToolRun> tools) async {
+  /// Re-reads the proposals carried by the open chat's tool results. With [stale], a reply that arrives after the chat
+  /// changed or the transcript was reset is dropped instead of landing in the new chat's proposals.
+  Future<void> loadDecisions(Map<String, ToolRun> tools, {bool Function()? stale}) async {
     // Ids as the host wrote them; anything else in a saved chat (another type, a hand-edited file) is passed over.
     final ids = [
       for (final r in tools.values)
@@ -27,6 +28,7 @@ class MemoryStore {
     if (ids.isEmpty) return;
     try {
       final r = (await call('memory_proposals', {'ids': ids}) as Map).cast<String, dynamic>();
+      if (stale?.call() ?? false) return;
       for (final v in r.values) {
         put(MemoryProposal((v as Map).cast<String, dynamic>()));
       }

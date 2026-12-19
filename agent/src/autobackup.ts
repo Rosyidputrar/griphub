@@ -106,6 +106,21 @@ const ZIP_LIMIT = 0xf000_0000;
 /** A single file larger than this is left out (and named in the manifest): reading it would strain a small server. */
 export const MAX_FILE_BYTES = 512 * 1024 * 1024;
 
+/**
+ * Caps for backup zips, shared by the writer and the reader so a backup this host makes always restores. The writer
+ * stops adding files at the limit and names them in the manifest; the reader refuses a zip past it.
+ */
+const ZIP_MAX_ENTRIES = 200_000;
+const ZIP_MAX_ENTRY = MAX_FILE_BYTES;
+const ZIP_MAX_TOTAL = ZIP_LIMIT;
+const ZIP_MAX_CD = 64 * 1024 * 1024;
+const ZIP_MAX_COMPRESSED = ZIP_MAX_ENTRY + 1024 * 1024;
+const SNAPSHOT_FILE_MAX = 16 * 1024 * 1024;
+const SNAPSHOT_MAX = 64 * 1024 * 1024;
+const BLOB_FILE_MAX = MAX_FILE_BYTES + 1024 * 1024;
+/** Room kept for the manifest when the writer checks its own uncompressed total. */
+const MANIFEST_RESERVE = 4 * 1024 * 1024;
+
 export const BACKUP_INTERVAL_MS = 60 * 60_000;
 
 export interface BackupInfo {
@@ -609,6 +624,10 @@ export class AutoBackup {
 			});
 			let files = 0;
 			for (const item of items) {
+				if (files >= ZIP_MAX_ENTRIES - 1) {
+					skipped.push({ name: item.name, why: `the backup has more than ${ZIP_MAX_ENTRIES - 1} files` });
+					continue;
+				}
 				if (item.size > MAX_FILE_BYTES) {
 					skipped.push({ name: item.name, why: "larger than 512 MB" });
 					continue;
@@ -621,8 +640,9 @@ export class AutoBackup {
 					if (item.secure && (e as NodeJS.ErrnoException).code !== "ENOENT") skipped.push({ name: item.name, why: "could not be read (damaged, or saved with a key this host lacks)" });
 					continue; // otherwise: gone since it was listed
 				}
-				if (!(await zip.add(item.name, data))) {
-					skipped.push({ name: item.name, why: "the backup reached its 4 GB limit" });
+				const why = await zip.add(item.name, data);
+				if (why) {
+					skipped.push({ name: item.name, why });
 					continue;
 				}
 				files++;
@@ -636,7 +656,8 @@ export class AutoBackup {
 				files,
 				skipped,
 			};
-			await zip.add("manifest.json", Buffer.from(JSON.stringify(manifest, null, 2)));
+			const manifestWhy = await zip.add("manifest.json", Buffer.from(JSON.stringify(manifest, null, 2)));
+			if (manifestWhy) throw new Error(manifestWhy);
 			zip.finish();
 			const rest = cipher.final();
 			if (rest.length) writeSync(fd, rest);
@@ -684,9 +705,52 @@ function blobId(data: Buffer, key: Buffer) {
 	return createHmac("sha256", key).update("griphub-blob\0").update(data).digest("hex");
 }
 
+/** A file read through one descriptor, so the size it is checked against is the file that is read. */
+function readBounded(path: string, max: number, tooLarge: string, missing?: () => Error): Buffer {
+	let fd: number;
+	try {
+		fd = openSync(path, "r");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT" && missing) throw missing();
+		throw new Error("The backup is damaged");
+	}
+	try {
+		const size = fstatSync(fd).size;
+		if (size > max) throw new Error(tooLarge);
+		const buf = Buffer.alloc(size);
+		let off = 0;
+		while (off < size) {
+			const n = readSync(fd, buf, off, size - off, off);
+			if (n <= 0) break;
+			off += n;
+		}
+		return off === size ? buf : buf.subarray(0, off);
+	} finally {
+		closeSync(fd);
+	}
+}
+
 /** A snapshot file, decrypted and checked. */
 export function readSnapshot(path: string, keyHex: string): Snapshot {
-	const snap = JSON.parse(inflateRawSync(open(SNAP_MAGIC, readFileSync(path), keyHex, "server backup")).toString("utf8"));
+	const tooLarge = `Snapshot is larger than ${SNAPSHOT_FILE_MAX / (1024 * 1024)} MB`;
+	const raw = readBounded(path, SNAPSHOT_FILE_MAX, tooLarge, () => {
+		const e = new Error("The backup file is missing") as NodeJS.ErrnoException;
+		e.code = "ENOENT";
+		return e;
+	});
+	const body = open(SNAP_MAGIC, raw, keyHex, "server backup");
+	let json: string;
+	try {
+		json = inflateRawSync(body, { maxOutputLength: SNAPSHOT_MAX }).toString("utf8");
+	} catch {
+		throw new Error("The backup is damaged");
+	}
+	let snap: Snapshot;
+	try {
+		snap = JSON.parse(json);
+	} catch {
+		throw new Error("The backup is damaged");
+	}
 	if (snap?.version !== 2 || !Array.isArray(snap.files)) throw new Error("This backup was made by a newer version of GripHub");
 	for (const f of snap.files) {
 		if (typeof f?.name !== "string" || !BLOB_ID.test(String(f.id))) throw new Error("The backup is damaged");
@@ -697,14 +761,19 @@ export function readSnapshot(path: string, keyHex: string): Snapshot {
 /** A blob's content, from [dir]: decrypted, and checked to be what its name says. */
 export function readBlob(dir: string, id: string, keyHex: string): Buffer {
 	if (!BLOB_ID.test(id)) throw new Error("The backup is damaged");
-	let raw: Buffer;
-	try {
-		raw = readFileSync(join(dir, id));
-	} catch {
-		throw new Error("A part of this backup is missing; fetch it again while connected to the server");
-	}
+	const raw = readBounded(join(dir, id), BLOB_FILE_MAX, "The backup is damaged", () => new Error("A part of this backup is missing; fetch it again while connected to the server"));
 	const body = open(BLOB_MAGIC, raw, keyHex, "backup part");
-	const data = body[0] === 1 ? inflateRawSync(body.subarray(1)) : body.subarray(1);
+	let data: Buffer;
+	if (body[0] === 1) {
+		try {
+			data = inflateRawSync(body.subarray(1), { maxOutputLength: MAX_FILE_BYTES });
+		} catch {
+			throw new Error("The backup is damaged");
+		}
+	} else {
+		data = body.subarray(1);
+	}
+	if (data.length > MAX_FILE_BYTES) throw new Error("The backup is damaged");
 	if (blobId(data, Buffer.from(keyHex, "hex")) !== id) throw new Error("The backup is damaged");
 	return data;
 }
@@ -770,6 +839,7 @@ class ZipWriter {
 	private offset = 0;
 	private central: Buffer[] = [];
 	private count = 0;
+	private uncompressed = 0;
 
 	constructor(private readonly out: (chunk: Buffer) => void) {}
 
@@ -778,13 +848,15 @@ class ZipWriter {
 		this.offset += b.length;
 	}
 
-	/** False (and nothing written) when the entry would take the archive past the zip limit. */
-	async add(entryName: string, data: Buffer): Promise<boolean> {
+	/** Null when the entry was written, or why it was left out (nothing written then) when it would pass a limit. */
+	async add(entryName: string, data: Buffer): Promise<string | null> {
+		if (this.count >= ZIP_MAX_ENTRIES) return `the backup has more than ${ZIP_MAX_ENTRIES} files`;
+		if (this.uncompressed + data.length > ZIP_MAX_TOTAL - MANIFEST_RESERVE) return "the backup reached its size limit";
 		const name = Buffer.from(entryName, "utf8");
 		const deflated = await deflate(data);
 		const useDeflate = deflated.length < data.length;
 		const body = useDeflate ? deflated : data;
-		if (this.offset + 30 + name.length + body.length > ZIP_LIMIT) return false;
+		if (this.offset + 30 + name.length + body.length > ZIP_LIMIT) return "the backup reached its 4 GB limit";
 		const crc = crc32(data);
 		const local = Buffer.alloc(30);
 		local.writeUInt32LE(0x04034b50, 0);
@@ -812,7 +884,8 @@ class ZipWriter {
 		central.writeUInt32LE(at, 42);
 		this.central.push(central, name);
 		this.count++;
-		return true;
+		this.uncompressed += data.length;
+		return null;
 	}
 
 	finish() {
@@ -870,6 +943,20 @@ export function decryptBackup(src: string, keyHex: string, out: string) {
 	}
 }
 
+/** Inflates one deflated zip entry, bounded in size and refusing bytes left over after the stream ends. */
+function inflateZipEntry(raw: Buffer, name: string): Buffer {
+	if (raw.length === 0) return Buffer.alloc(0);
+	let out: { buffer: Buffer; engine: { bytesWritten: number } };
+	try {
+		out = inflateRawSync(raw, { info: true, maxOutputLength: ZIP_MAX_ENTRY }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
+	} catch {
+		throw new Error(`Zip entry is too large or damaged: ${name}`);
+	}
+	if (out.engine.bytesWritten !== raw.length) throw new Error(`Zip entry is damaged: ${name}`);
+	if (out.buffer.length > ZIP_MAX_ENTRY) throw new Error(`Zip entry is too large: ${name}`);
+	return out.buffer;
+}
+
 /** Reads a zip on disk entry by entry (only one entry in memory at a time), through its central directory. */
 export function* zipEntries(path: string): Generator<{ name: string; data: Buffer }> {
 	const fd = openSync(path, "r");
@@ -879,26 +966,64 @@ export function* zipEntries(path: string): Generator<{ name: string; data: Buffe
 		const tail = Buffer.alloc(tailLen);
 		readSync(fd, tail, 0, tailLen, size - tailLen);
 		const eocd = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-		if (eocd < 0) throw new Error("Not a zip file");
+		if (eocd < 0 || eocd + 22 > tailLen) throw new Error("Not a zip file");
+		if (eocd + 22 + tail.readUInt16LE(eocd + 20) !== tailLen) throw new Error("Not a zip file");
+		const declared = tail.readUInt16LE(eocd + 10);
 		const cdSize = tail.readUInt32LE(eocd + 12);
 		const cdStart = tail.readUInt32LE(eocd + 16);
+		const eocdAt = size - tailLen + eocd;
+		if (cdSize > ZIP_MAX_CD || cdStart > eocdAt || cdSize > eocdAt - cdStart) throw new Error("Zip central directory is out of bounds");
 		const cd = Buffer.alloc(cdSize);
-		readSync(fd, cd, 0, cdSize, cdStart);
-		for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50; ) {
+		if (readSync(fd, cd, 0, cdSize, cdStart) !== cdSize) throw new Error("Zip central directory is truncated");
+		// The EOCD count is 16 bits: the writer caps it at 0xffff, so walk the directory to find what is really there.
+		const entries: { name: string; method: number; compressed: number; uncompressed: number; local: number }[] = [];
+		let p = 0;
+		let count = 0;
+		while (p < cd.length) {
+			if (count >= ZIP_MAX_ENTRIES) throw new Error(`Zip has too many entries`);
+			if (p + 46 > cd.length) throw new Error("Zip entry header is out of bounds");
+			if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error("Bad zip central directory");
 			const method = cd.readUInt16LE(p + 10);
 			const compressed = cd.readUInt32LE(p + 20);
+			const uncompressed = cd.readUInt32LE(p + 24);
 			const nameLen = cd.readUInt16LE(p + 28);
 			const extra = cd.readUInt16LE(p + 30);
 			const comment = cd.readUInt16LE(p + 32);
 			const local = cd.readUInt32LE(p + 42);
+			if (p + 46 + nameLen + extra + comment > cd.length) throw new Error("Zip entry name runs past the directory");
 			const name = cd.subarray(p + 46, p + 46 + nameLen).toString("utf8");
 			p += 46 + nameLen + extra + comment;
+			count++;
 			if (name.endsWith("/")) continue;
+			if (method !== 0 && method !== 8) throw new Error(`Unsupported zip compression: ${name}`);
+			if (uncompressed > ZIP_MAX_ENTRY || compressed > ZIP_MAX_COMPRESSED) throw new Error(`Zip entry is too large: ${name}`);
+			entries.push({ name, method, compressed, uncompressed, local });
+		}
+		if (declared !== 0xffff && declared !== count) throw new Error("Bad zip central directory");
+		let total = 0;
+		let compressedTotal = 0;
+		for (const e of entries) {
+			if (e.local + 30 > size) throw new Error("Zip local header is out of bounds");
 			const lh = Buffer.alloc(30);
-			readSync(fd, lh, 0, 30, local);
-			const raw = Buffer.alloc(compressed);
-			readSync(fd, raw, 0, compressed, local + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28));
-			yield { name, data: method === 8 ? inflateRawSync(raw) : raw };
+			if (readSync(fd, lh, 0, 30, e.local) !== 30) throw new Error("Zip local header is truncated");
+			if (lh.readUInt32LE(0) !== 0x04034b50) throw new Error("Bad zip local header");
+			const dataStart = e.local + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
+			if (dataStart > size || e.compressed > size - dataStart) throw new Error("Zip entry data is out of bounds");
+			compressedTotal += e.compressed;
+			if (compressedTotal > ZIP_MAX_TOTAL) throw new Error("Zip is too large");
+			const raw = Buffer.alloc(e.compressed);
+			if (readSync(fd, raw, 0, e.compressed, dataStart) !== e.compressed) throw new Error("Zip entry data is truncated");
+			let data: Buffer;
+			if (e.method === 8) {
+				data = inflateZipEntry(raw, e.name);
+			} else {
+				if (e.uncompressed !== e.compressed) throw new Error(`Zip entry is damaged: ${e.name}`);
+				data = raw;
+			}
+			if (data.length > ZIP_MAX_ENTRY) throw new Error(`Zip entry is too large: ${e.name}`);
+			total += data.length;
+			if (total > ZIP_MAX_TOTAL) throw new Error("Zip is too large");
+			yield { name: e.name, data };
 		}
 	} finally {
 		closeSync(fd);

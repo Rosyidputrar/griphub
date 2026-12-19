@@ -554,6 +554,7 @@ const _id = <String, String>{
   'Go back and edit': 'Kembali dan ubah',
   'Fork from here': 'Cabangkan dari sini',
   'A new chat that branches off before this message': 'Chat baru yang bercabang sebelum pesan ini',
+  '{n} attachments could not be loaded': '{n} lampiran tidak bisa dimuat',
   'Project tools': 'Alat proyek',
   'Queued as a background task': 'Masuk antrean tugas latar belakang',
   'Scroll to bottom': 'Gulir ke bawah',

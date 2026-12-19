@@ -252,7 +252,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     } else {
       await nav.push(
         MaterialPageRoute(
-          builder: (_) => EditorScreen(agent: agent, path: e.path),
+          builder: (_) => EditorScreen(agent: agent, path: e.path, fs: fs),
         ),
       );
     }
@@ -282,11 +282,11 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     );
     if (!mounted || choice == null) return;
     if (choice == 'preview') {
-      await openFilePreview(context, agent, title: e.name, path: e.path);
+      await openFilePreview(context, agent, title: e.name, path: e.path, fs: fs);
     } else {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => EditorScreen(agent: agent, path: e.path),
+          builder: (_) => EditorScreen(agent: agent, path: e.path, fs: fs),
         ),
       );
     }
@@ -339,7 +339,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
       if (created == null || !mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => EditorScreen(agent: agent, path: path),
+          builder: (_) => EditorScreen(agent: agent, path: path, fs: fs),
         ),
       );
       if (mounted) _load();
@@ -446,7 +446,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
       case 'edit':
         await Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => EditorScreen(agent: agent, path: e.path),
+            builder: (_) => EditorScreen(agent: agent, path: e.path, fs: fs),
           ),
         );
       case 'rename':

@@ -224,9 +224,12 @@ export function definitionKey(command: string, def: Record<string, string>): str
  * project's test code is not the agent's and has no business with GripHub's or GitHub's credentials.
  */
 export function verifyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-	const secret = /(TOKEN|SECRET|PASSW|API_?KEY|ACCESS_?KEY|PRIVATE|CREDENTIAL|AUTH|COOKIE|SESSION|_KEY$|^KEY$)/i;
+	const secret = /(TOKEN|SECRET|PASSW|API_?KEY|ACCESS_?KEY|PRIVATE|CREDENTIAL|AUTH|COOKIE|SESSION|_KEY$|^KEY$|GRIPHUB_PROVIDER_KEY_|GIT_CONFIG_PARAMETERS)/i;
+	// Git's auth header lives in GIT_CONFIG_VALUE_* (integrations.ts); the name says neither token nor secret, so it
+	// needs its own rule or the project's test code would inherit the base64 GitHub token.
+	const gitAuth = /^(?:GIT_CONFIG_(?:VALUE|KEY)_\d+|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS)$/;
 	const out: NodeJS.ProcessEnv = {};
-	for (const [k, v] of Object.entries(env)) if (!secret.test(k)) out[k] = v;
+	for (const [k, v] of Object.entries(env)) if (!secret.test(k) && !gitAuth.test(k)) out[k] = v;
 	return { ...out, CI: "1" };
 }
 

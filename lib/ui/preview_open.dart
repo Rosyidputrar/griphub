@@ -33,18 +33,19 @@ Future<void> openFilePreview(
   AgentController agent, {
   required String title,
   required String path,
+  AgentFs? fs,
   UrlOpener? opener,
 }) async {
-  final fs = agent.fs;
+  final files = fs ?? agent.fs;
   final messenger = ScaffoldMessenger.maybeOf(context);
   try {
-    if (!fs.isLocal) {
+    if (!files.isLocal) {
       final url = await serverPageUrl(agent, path);
       if (url == null || !context.mounted) return;
       await (opener ?? _openInPreview)(context, title, url);
       return;
     }
-    final html = await fs.readString(path);
+    final html = await files.readString(path);
     if (!context.mounted) return;
     await HtmlPreviewScreen.open(context, title: title, source: () => html, baseDir: parentPath(path));
   } catch (e) {
@@ -61,10 +62,12 @@ Future<void> openTextPreview(
   required String title,
   required String path,
   required String Function() source,
+  AgentFs? fs,
   Listenable? live,
 }) async {
+  final files = fs ?? agent.fs;
   String? baseUrl;
-  if (!agent.fs.isLocal) {
+  if (!files.isLocal) {
     try {
       baseUrl = await serverPageUrl(agent, path);
     } catch (_) {}
@@ -74,7 +77,7 @@ Future<void> openTextPreview(
     context,
     title: title,
     source: source,
-    baseDir: agent.fs.isLocal ? parentPath(path) : null,
+    baseDir: files.isLocal ? parentPath(path) : null,
     baseUrl: baseUrl,
     live: live,
   );

@@ -20,26 +20,43 @@ class ChatHistory {
   final String? Function() sessionId;
   final void Function() resetTranscript;
   final void Function(Map<String, dynamic> record) applyQueue;
-  final Future<void> Function() loadRoutingLog;
-  final Future<void> Function() loadMemoryDecisions;
+
+  /// Each loader checks [stale] after its host call and before it writes into the open session, so a chat switch or
+  /// reset during the call cannot have the old chat's answer land in the new one.
+  final Future<void> Function(bool Function() stale) loadRoutingLog;
+  final Future<void> Function(bool Function() stale) loadMemoryDecisions;
   final void Function() notify;
 
   Future<void> load() async {
+    final sid = sessionId();
+    final before = transcript.generation;
     final messages = await call('messages', const {}) as List;
+    // The session changed, or another load replaced the transcript, while the host was answering.
+    if (sessionId() != sid || transcript.generation != before) return;
     resetTranscript();
+    final generation = transcript.generation;
+    bool stale() => sessionId() != sid || transcript.generation != generation;
     var added = 0;
     for (final m in messages.cast<Map>()) {
+      if (stale()) return;
       transcript.addMessage(m.cast<String, dynamic>(), fromHistory: true);
-      // Home is already on screen: let a long chat land in pieces instead of one blocking loop (PERF-06).
-      if (++added % 120 == 0) await Future<void>.delayed(Duration.zero);
+      // Home is already on screen: let a long chat land in pieces instead of one blocking loop (PERF-06). Another load
+      // or a chat switch can run in these yields; if it reset the transcript, this load must not add to it any more.
+      if (++added % 120 == 0) {
+        await Future<void>.delayed(Duration.zero);
+        if (stale()) return;
+      }
     }
     // Follow-ups still waiting (after a reconnect, or the app came back).
     try {
       final q = await call('prompt_queue', const {});
+      if (stale()) return;
       if (q is List) applyQueue({'items': q});
     } catch (_) {}
-    await loadRoutingLog();
-    await loadMemoryDecisions();
+    await loadRoutingLog(stale);
+    if (stale()) return;
+    await loadMemoryDecisions(stale);
+    if (stale()) return;
     notify();
   }
 

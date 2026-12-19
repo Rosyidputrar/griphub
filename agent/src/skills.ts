@@ -8,13 +8,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { dirname, join } from "node:path";
 import { atomicWrite } from "./state.js";
 import { frameSkillMarkdown } from "./untrusted.js";
-import { readBytesCapped, readCapped } from "./web.js";
-
-/** Whether [host] is this machine, where plain http does not leave the device. */
-function isLoopbackHost(host: string): boolean {
-	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
-	return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h);
-}
+import { fetchPublic, readBytesCapped, readCapped, type Resolve } from "./web.js";
+import { isLoopbackHost } from "./netutil.js";
 
 /** A URL a skill may be downloaded from: https, or http only on this machine (NET-04). */
 function checkSkillUrl(raw: string): string {
@@ -103,6 +98,7 @@ export class Skills {
 		agentDir: string,
 		private readonly bundled: string,
 		private readonly githubToken: () => string | undefined,
+		private readonly fetchDeps: { fetch?: typeof fetch; resolve?: Resolve } = {},
 	) {
 		this.dir = join(agentDir, "skills");
 		this.seededFile = join(agentDir, "griphub", "seeded-skills.json");
@@ -182,12 +178,21 @@ export class Skills {
 	private async installUrl(url: string, log: (line: string) => void, source = url) {
 		url = checkSkillUrl(url);
 		log(`Fetching ${url}`);
-		const res = await fetch(url, {
-			signal: AbortSignal.timeout(30_000),
+		let body = "";
+		// Same fence as web_fetch: a redirect to a private address or plain http is refused, and the DNS answer is
+		// pinned to the connection. Loopback http (a skill served from this phone) is allowed by checkSkillUrl.
+		const loopback = isLoopbackHost(new URL(url).hostname);
+		await fetchPublic(url, {
+			timeoutMs: 30_000,
 			headers: { Accept: "text/markdown, text/plain, */*" },
+			checkSecret: false,
+			allowHttpLoopback: loopback,
+			deps: this.fetchDeps,
+			onResponse: async (res) => {
+				if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+				body = await readCapped(res, 2 * 1024 * 1024);
+			},
 		});
-		if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
-		const body = await readCapped(res, 2 * 1024 * 1024);
 		const fm = frontmatter(body);
 		if (!fm.name || !fm.description) throw new Error("That file has no skill frontmatter (name and description)");
 		const dest = join(this.dir, safeName(fm.name));

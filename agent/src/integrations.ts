@@ -1301,6 +1301,7 @@ export class Integrations {
 		h.hostKey = await this.scanHostKey(h.host, h.port, h.user);
 		this.save();
 		this.writeSshConfig();
+		this.onChange?.();
 		log?.(`Pinned the SSH host key of ${h.host}:${h.port}: ${sshFingerprint(h.hostKey)}`);
 		return h.hostKey;
 	}

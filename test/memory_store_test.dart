@@ -58,6 +58,17 @@ void main() {
     expect(calls, isEmpty);
   });
 
+  test('a decisions reply that arrives after the chat changed is dropped', () async {
+    final tools = {
+      'a': ToolRun('a')..details = {
+        'proposal': {'id': 'p1'},
+      },
+    };
+    await store.loadDecisions(tools, stale: () => true);
+    expect(calls.single.$1, 'memory_proposals');
+    expect(store.proposals, isEmpty);
+  });
+
   test('a live record and a decision update the proposal map; decisions notify', () async {
     store.put(MemoryProposal({'id': 'p1', 'text': 'proposed', 'layer': 'global', 'status': 'pending'}));
     expect(store.proposals['p1']?.status, 'pending');

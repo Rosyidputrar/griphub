@@ -39,6 +39,9 @@ import 'auto_backup.dart' show offerServerRestore;
 import 'theme.dart';
 import 'update_sheet.dart';
 
+/// Shared listenable for an inactive tab: no listeners, and not reallocated on every build.
+final _none = Listenable.merge(const []);
+
 /// Opens the chat for the agent's current session.
 Future<void> openChat(
   BuildContext context,
@@ -931,10 +934,10 @@ class _HomeTabState extends State<_HomeTab> with BusyActions {
 
   @override
   Widget build(BuildContext context) {
-    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04).
-    if (!widget.active) return _body(context);
+    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04). The
+    // ListenableBuilder stays in the tree either way so switching tabs does not recreate the body's scrollable.
     return ListenableBuilder(
-      listenable: Listenable.merge([agent, agent.integrations, agent.features]),
+      listenable: widget.active ? Listenable.merge([agent, agent.integrations, agent.features]) : _none,
       builder: (context, _) => _body(context),
     );
   }
@@ -1842,10 +1845,10 @@ class _ProjectsTabState extends State<_ProjectsTab> {
 
   @override
   Widget build(BuildContext context) {
-    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04).
-    if (!widget.active) return _body(context);
+    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04). The
+    // ListenableBuilder stays in the tree either way so switching tabs does not recreate the body's scrollable.
     return ListenableBuilder(
-      listenable: Listenable.merge([it, agent]),
+      listenable: widget.active ? Listenable.merge([it, agent]) : _none,
       builder: (context, _) => _body(context),
     );
   }

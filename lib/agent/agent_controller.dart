@@ -461,7 +461,7 @@ class AgentController extends ChangeNotifier {
     resetTranscript: _resetTranscript,
     applyQueue: followUps.apply,
     loadRoutingLog: _loadRoutingLog,
-    loadMemoryDecisions: () => _loadMemoryDecisions(),
+    loadMemoryDecisions: _loadMemoryDecisions,
     notify: _notify,
   );
 
@@ -555,8 +555,8 @@ class AgentController extends ChangeNotifier {
   /// The agent's memory proposals by id, as decided so far (their cards show Save / Edit / Refuse until then).
   Map<String, MemoryProposal> get memoryProposals => memory.proposals;
 
-  /// What the user decided about the proposals in the loaded chat.
-  Future<void> _loadMemoryDecisions() => memory.loadDecisions(tools);
+  /// What the user decided about the proposals in the loaded chat; applied only while [stale] stays false.
+  Future<void> _loadMemoryDecisions(bool Function() stale) => memory.loadDecisions(tools, stale: stale);
 
   /// Saves a proposal (as proposed, or with the user's [text]) or refuses it.
   Future<void> decideMemory(String proposalId, {required bool save, String? text}) =>
@@ -580,12 +580,15 @@ class AgentController extends ChangeNotifier {
   /// What a chat started with (the open one when [path] is null); null when it kept none.
   Future<MemorySnapshotInfo?> memorySnapshot([String? path]) => memory.snapshot(path);
 
-  /// The open chat's routing log; an older host without the smart router has none.
-  Future<void> _loadRoutingLog() async {
+  /// The open chat's routing log; an older host without the smart router has none. A reply that arrives after the
+  /// chat changed or the transcript was reset is dropped.
+  Future<void> _loadRoutingLog(bool Function() stale) async {
     try {
       final r = (await client.call<Map>('routing_log')).cast<String, dynamic>();
+      if (stale()) return;
       routingLog = [for (final d in (r['log'] as List? ?? const [])) RoutingDecision((d as Map).cast<String, dynamic>())];
     } catch (_) {
+      if (stale()) return;
       routingLog = const [];
     }
   }

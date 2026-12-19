@@ -179,6 +179,49 @@ class LocalFs implements AgentFs {
     }
   }
 
+  /// Where [path] really is when it (or a link along it) does not exist yet: links are followed component by
+  /// component, so a link in a parent folder is resolved before joining what follows it (`/proj/dirlink/x`, where
+  /// `dirlink -> /sdcard`, is `/sdcard/x`, not `/proj/dirlink/x`), and a chain of dangling links is followed with a
+  /// bound. Null when a link loops or cannot be read.
+  Future<String?> _resolveFenced(String path) async {
+    final real = await _realPath(path);
+    if (real != null) return real;
+    if (!path.startsWith('/')) return null;
+    final queue = path.split('/').where((p) => p.isNotEmpty).toList();
+    var resolved = '/';
+    var links = 0;
+    for (var i = 0; i < queue.length; i++) {
+      final part = queue[i];
+      if (part == '.') continue;
+      if (part == '..') {
+        resolved = parentPath(resolved);
+        continue;
+      }
+      final next = resolved == '/' ? '/$part' : '$resolved/$part';
+      FileSystemEntityType type;
+      try {
+        type = await FileSystemEntity.type(next, followLinks: false);
+      } on FileSystemException {
+        return null;
+      }
+      if (type == FileSystemEntityType.link) {
+        if (++links > 40) return null;
+        String target;
+        try {
+          target = await Link(next).target();
+        } on FileSystemException {
+          return null;
+        }
+        if (target.startsWith('/')) resolved = '/';
+        final targetParts = target.split('/').where((p) => p.isNotEmpty).toList();
+        queue.insertAll(i + 1, targetParts);
+        continue;
+      }
+      resolved = next;
+    }
+    return resolved;
+  }
+
   /// Whether [path] is inside [root] once links are resolved. A name about to be created is judged by its nearest
   /// existing parent, so a write cannot be aimed through a link that leads out.
   Future<bool> _insideRoot(String path) async {
@@ -186,17 +229,7 @@ class LocalFs implements AgentFs {
     if (fence == null) return true;
     final realRoot = await _realPath(fence);
     if (realRoot == null) return false;
-    var target = await _realPath(path);
-    if (target == null) {
-      var parent = parentPath(path);
-      for (var i = 0; i < 64 && parent != path; i++) {
-        target = await _realPath(parent);
-        if (target != null) break;
-        final up = parentPath(parent);
-        if (up == parent) break;
-        parent = up;
-      }
-    }
+    final target = await _resolveFenced(path);
     if (target == null) return false;
     return target == realRoot || realRoot == '/' || target.startsWith('$realRoot/');
   }

@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { readSecureJson, writeSecureJson } from "./secure.js";
 import { atomicWrite } from "./state.js";
-import { assertPublicUrl, readBytesCapped, readCapped } from "./web.js";
+import { fetchPublic, readBytesCapped, readCapped, type Resolve } from "./web.js";
 
 export const APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
 export type ProviderApi = (typeof APIS)[number];
@@ -496,16 +496,25 @@ export class ImageError extends Error {
  * [signal] stops it early (the user pressed Stop). Never retries: a request that timed out may still have produced
  * (and billed) a picture on the router.
  */
-export async function generateImage(baseUrl: string, apiKey: string, model: string, prompt: string, size: string, signal?: AbortSignal): Promise<string> {
+export async function generateImage(
+	baseUrl: string,
+	apiKey: string,
+	model: string,
+	prompt: string,
+	size: string,
+	signal?: AbortSignal,
+	deps: { fetch?: typeof fetch; resolve?: Resolve } = {},
+): Promise<string> {
 	const base = cleanUrl(baseUrl);
 	if (!/^https?:\/\/[^/]+/.test(base)) throw new Error("Enter a full base URL (https://…)");
 	if (!apiKey) throw new Error("Connect GripHub first: no API key saved.");
 	if (!prompt.trim()) throw new Error("Prompt is empty");
 	const timeout = AbortSignal.timeout(IMAGE_TIMEOUT_MS);
+	const doFetch = deps.fetch ?? fetch;
 	let res: Response;
 	let body: string;
 	try {
-		res = await fetch(`${base}/images/generations`, {
+		res = await doFetch(`${base}/images/generations`, {
 			method: "POST",
 			headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${apiKey}` },
 			body: JSON.stringify({ model, prompt, size }),
@@ -536,17 +545,27 @@ export async function generateImage(baseUrl: string, apiKey: string, model: stri
 	const item = json?.data?.[0];
 	if (typeof item?.b64_json === "string" && item.b64_json) return item.b64_json;
 	// Some upstreams answer with a link instead of the data; it is fetched once, from the same answer. The link is
-	// checked like a web page (no private/loopback address), capped, and must carry a real picture's first bytes.
+	// checked like a web page (no private/loopback address, no redirect out of the public internet, DNS pinned),
+	// capped, and must carry a real picture's first bytes.
 	if (typeof item?.url === "string" && /^https:\/\//.test(item.url)) {
 		try {
-			const url = new URL(item.url);
-			await assertPublicUrl(url);
-			const pic = await fetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) });
-			if (!pic.ok) throw new Error(`${pic.status}`);
-			const declared = Number(pic.headers.get("content-length") ?? 0);
-			if (declared > IMAGE_MAX_BYTES) throw new Error(`the picture is larger than ${IMAGE_MAX_BYTES / (1024 * 1024)} MB`);
-			const bytes = await readBytesCapped(pic, IMAGE_MAX_BYTES);
-			if (!bytes.length || bytes.length >= IMAGE_MAX_BYTES) throw new Error(`the picture is larger than ${IMAGE_MAX_BYTES / (1024 * 1024)} MB`);
+			let bytes: Uint8Array | undefined;
+			await fetchPublic(item.url, {
+				signal,
+				timeoutMs: 60_000,
+				// Provider image links are commonly presigned (S3 X-Amz-Signature, Azure sig): their query carries a
+				// signature by design, so the URL-secret DLP rule must not refuse them. The link comes from the
+				// router's own answer, not from the model.
+				checkSecret: false,
+				deps,
+				onResponse: async (pic) => {
+					if (!pic.ok) throw new Error(`${pic.status}`);
+					const declared = Number(pic.headers.get("content-length") ?? 0);
+					if (declared > IMAGE_MAX_BYTES) throw new Error(`the picture is larger than ${IMAGE_MAX_BYTES / (1024 * 1024)} MB`);
+					bytes = await readBytesCapped(pic, IMAGE_MAX_BYTES);
+				},
+			});
+			if (!bytes || !bytes.length || bytes.length >= IMAGE_MAX_BYTES) throw new Error(`the picture is larger than ${IMAGE_MAX_BYTES / (1024 * 1024)} MB`);
 			if (!imageMime(bytes)) throw new Error("the link did not return a PNG, JPEG, GIF or WebP picture");
 			return Buffer.from(bytes).toString("base64");
 		} catch (e) {

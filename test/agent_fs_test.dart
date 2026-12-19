@@ -129,6 +129,32 @@ void main() {
       expect(await open.readString('${root.path}/file-link'), 'secret');
     });
 
+    test('a dangling link whose parent leads out, or a chain of dangling links, is refused', () async {
+      final root = Directory.systemTemp.createTempSync('fence_dangling_');
+      final outside = Directory.systemTemp.createTempSync('fence_dangling_out_');
+      addTearDown(() {
+        root.deleteSync(recursive: true);
+        outside.deleteSync(recursive: true);
+      });
+      Link('${root.path}/dirlink').createSync(outside.path);
+      Link('${root.path}/dirlink/x').createSync('evil');
+      Link('${root.path}/chain1').createSync('chain2');
+      Link('${root.path}/chain2').createSync('${outside.path}/chain-target');
+      Link('${root.path}/escape').createSync('../outside-escape');
+
+      final fenced = LocalFs(root: root.path);
+      for (final path in ['${root.path}/dirlink/x', '${root.path}/chain1', '${root.path}/escape']) {
+        await expectLater(fenced.write(path, Uint8List.fromList([1])), throwsA(isA<FileSystemException>()), reason: path);
+      }
+      expect(File('${outside.path}/evil').existsSync(), isFalse);
+      expect(File('${outside.path}/chain-target').existsSync(), isFalse);
+
+      // A dangling link whose target stays inside the root is still usable.
+      Link('${root.path}/inside-link').createSync('new.txt');
+      await fenced.write('${root.path}/inside-link', Uint8List.fromList([1]));
+      expect(File('${root.path}/new.txt').existsSync(), isTrue);
+    });
+
     test('rename and copy refuse a name that already exists instead of replacing it', () async {
       final dir = Directory.systemTemp.createTempSync('no_overwrite_');
       addTearDown(() => dir.deleteSync(recursive: true));

@@ -4,8 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { bundle, tempDir } from "./helpers.mjs";
 
 // The store key secure.ts reads at import (the server's, from ~/.griphub/env).
@@ -356,7 +357,7 @@ test("a backup that was cut short is cleaned away once it is old, never one bein
 // ---------------------------------------------------------------------------
 // Incremental (a server's): blobs and snapshots, so the phone fetches only what changed.
 
-const { readSnapshot, readBlob, restoreSnapshot, isSnapshot } = await bundle("autobackup");
+const { readSnapshot, readBlob, restoreSnapshot, isSnapshot, zipEntries } = await bundle("autobackup");
 
 /** What the phone does: asks what a snapshot needs, fetches the blobs it lacks into [phone], and the snapshot. */
 function fetchTo(b, name, phone) {
@@ -532,4 +533,70 @@ test("incremental: what the phone asks for is checked, a large blob comes over s
 	assert.equal(existsSync(to.workspace), false, "nothing written");
 	rmSync(join(phone, "blobs", victim));
 	assert.throws(() => restoreSnapshot(join(phone, made.name), KEY, to), /missing/);
+});
+
+test("a blob past its size cap is damaged (not missing), and a missing snapshot says so", (t) => {
+	const dir = tempDir(t, "blobs-");
+	const id = "a".repeat(64);
+	const file = join(dir, id);
+	writeFileSync(file, "");
+	truncateSync(file, 512 * 1024 * 1024 + 2 * 1024 * 1024); // sparse: no bytes written
+	assert.throws(() => readBlob(dir, id, KEY), /damaged/);
+	const snap = join(dir, "missing.ghs");
+	assert.throws(() => readSnapshot(snap, KEY), /missing/);
+	const bad = join(dir, "bad.ghs");
+	writeFileSync(bad, "not a backup");
+	assert.throws(() => readSnapshot(bad, KEY), /not a GripHub server backup/);
+});
+
+/** A one-entry zip, with control over the sizes, count and trailing bytes, to test the reader's bounds. */
+function rawZip({ name = "a.txt", body, compressed, uncompressed, method = 8, declared = 1, trailing = Buffer.alloc(0) }) {
+	const nameBuf = Buffer.from(name);
+	const local = Buffer.alloc(30);
+	local.writeUInt32LE(0x04034b50, 0);
+	local.writeUInt16LE(20, 4);
+	local.writeUInt16LE(method, 8);
+	local.writeUInt32LE(compressed, 18);
+	local.writeUInt32LE(uncompressed, 22);
+	local.writeUInt16LE(nameBuf.length, 26);
+	const central = Buffer.alloc(46);
+	central.writeUInt32LE(0x02014b50, 0);
+	central.writeUInt16LE(method, 10);
+	central.writeUInt32LE(compressed, 20);
+	central.writeUInt32LE(uncompressed, 24);
+	central.writeUInt16LE(nameBuf.length, 28);
+	const cd = Buffer.concat([central, nameBuf]);
+	const end = Buffer.alloc(22);
+	end.writeUInt32LE(0x06054b50, 0);
+	end.writeUInt16LE(declared, 8);
+	end.writeUInt16LE(declared, 10);
+	end.writeUInt32LE(cd.length, 12);
+	end.writeUInt32LE(30 + nameBuf.length + body.length, 16);
+	return Buffer.concat([local, nameBuf, body, cd, end, trailing]);
+}
+
+test("a crafted zip with leftover bytes, a wrong count, or trailing data is refused", (t) => {
+	const dir = tempDir(t, "zip-");
+	const body = deflateRawSync(Buffer.from("hello hello hello"));
+	const write = (name, buf) => {
+		const path = join(dir, name);
+		writeFileSync(path, buf);
+		return path;
+	};
+	const collect = (path) => [...zipEntries(path)];
+	assert.throws(() => collect(write("junk.zip", rawZip({ body: Buffer.concat([body, Buffer.from("junk")]), compressed: body.length + 4, uncompressed: 17 }))), /damaged/);
+	assert.throws(() => collect(write("count.zip", rawZip({ body, compressed: body.length, uncompressed: 17, declared: 0 }))), /Bad zip central directory/);
+	assert.throws(() => collect(write("sizes.zip", rawZip({ method: 0, body: Buffer.from("abc"), compressed: 3, uncompressed: 4 }))), /damaged/);
+	assert.throws(() => collect(write("trail.zip", rawZip({ body, compressed: body.length, uncompressed: 17, trailing: Buffer.from("x") }))), /Not a zip file/);
+	assert.equal(collect(write("ok.zip", rawZip({ body, compressed: body.length, uncompressed: 17 })))[0].data.toString(), "hello hello hello");
+});
+
+test("a backup with more entries than the old 20k reader cap is accepted", async (t) => {
+	const { writeZip } = await bundle("workbench");
+	const entries = Array.from({ length: 20_001 }, (_, i) => ({ name: `d/${i}`, data: Buffer.alloc(0) }));
+	const path = join(tempDir(t, "many-"), "many.zip");
+	writeFileSync(path, writeZip(entries));
+	let n = 0;
+	for (const _ of zipEntries(path)) n++;
+	assert.equal(n, 20_001);
 });

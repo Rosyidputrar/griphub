@@ -53,8 +53,8 @@ void main() {
         transcript.reset();
       },
       applyQueue: queues.add,
-      loadRoutingLog: () async => routing++,
-      loadMemoryDecisions: () async => memory++,
+      loadRoutingLog: (_) async => routing++,
+      loadMemoryDecisions: (_) async => memory++,
       notify: () => notices++,
     );
   });

@@ -6,6 +6,8 @@
  * server are not secret from whoever guesses them, so nothing about the project or the conversation goes in them.
  */
 
+import { isLoopbackHost } from "./netutil.js";
+
 export interface NotifyConfig {
 	url: string;
 	topic: string;
@@ -28,12 +30,6 @@ export interface SendOptions {
 	priority?: 1 | 2 | 3 | 4 | 5;
 	tags?: string[];
 	message?: string;
-}
-
-/** Whether [host] is this machine, where plain http does not leave the device. */
-function isLoopbackHost(host: string): boolean {
-	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
-	return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h);
 }
 
 /** Whether a url and topic can be used. Returns the reason if not. */
