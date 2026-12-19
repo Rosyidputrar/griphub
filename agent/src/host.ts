@@ -1303,6 +1303,9 @@ async function prepareTurn(s: AgentSession, text: string, images: any[] | undefi
  * tells it to base on that result. Changes made after the evidence are checked again; a failure "fixed" by changing
  * the tests is not taken as a pass.
  */
+/** Runs that ended on an error, by chat and folder, for verifyExtension (it outlives a rebuild of the chat). */
+const verifyCarried = new Map<string, unknown>();
+
 function verifyExtension(cwd: string) {
 	type Phase = "work" | "fix" | "closing";
 	type Run = {
@@ -1323,8 +1326,25 @@ function verifyExtension(cwd: string) {
 	};
 	let st: Run | null = null;
 	const on = () => integrations.settings.verify !== false;
-	/** A run that ended on an error, kept for the host's own "Continue where you left off" (fallback, Try again). */
-	let carried: Run | null = null;
+	/**
+	 * A run that ended on an error, kept for the host's own "Continue where you left off" (fallback, Try again). Kept
+	 * outside this extension, per chat and folder: the open chat is rebuilt while idle (a setting, an MCP server, the
+	 * starter skills coming up after start), and a rebuild between the error and Try again used to lose it, so the
+	 * task's changes were then measured from the half-done state and never verified.
+	 */
+	const carriedKey = () => `${session?.sessionId ?? ""}\0${cwd}`;
+	const takeCarried = (): Run | null => {
+		const run = (verifyCarried.get(carriedKey()) as Run | undefined) ?? null;
+		verifyCarried.delete(carriedKey());
+		return run;
+	};
+	const keepCarried = (run: Run | null) => {
+		verifyCarried.delete(carriedKey());
+		if (!run) return;
+		verifyCarried.set(carriedKey(), run);
+		// Only the latest few chats can be continued; an old error is not worth keeping.
+		while (verifyCarried.size > 16) verifyCarried.delete(verifyCarried.keys().next().value!);
+	};
 	const WRITES = new Set(["write", "edit", "bash", "background_job"]);
 	return (pi: any) => {
 		pi.on("tool_call", (event: any) => {
@@ -1337,8 +1357,8 @@ function verifyExtension(cwd: string) {
 		pi.on("before_agent_start", async (event: any) => {
 			// The host continuing a run that failed (another model after an error, Try again) is the same task: the
 			// folder is measured from where that task began, not from the half-done state the error left.
+			const carried = takeCarried();
 			const resumed = typeof event.prompt === "string" && event.prompt.startsWith(CONTINUE_PREFIX) ? carried : null;
-			carried = null;
 			st = null;
 			if (!on()) return undefined;
 			if (resumed) {
@@ -1363,7 +1383,7 @@ function verifyExtension(cwd: string) {
 			const run = st;
 			if (!run || !on() || event.outcome !== "completed") {
 				// An error (not the user's Stop) may be continued by the host: the task's start is kept for that.
-				carried = run && event.outcome === "error" ? run : null;
+				keepCarried(run && event.outcome === "error" ? run : null);
 				st = null;
 				return undefined;
 			}
