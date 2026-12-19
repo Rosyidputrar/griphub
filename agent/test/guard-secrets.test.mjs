@@ -77,6 +77,33 @@ test("ordinary reads are not asked about", () => {
 	}
 });
 
+test("the agent folder's skills, prompts and notes are readable; its sign-in files are not", () => {
+	const agent = join(home, ".pi", "agent");
+	mkdirSync(join(agent, "skills", "frontend"), { recursive: true });
+	mkdirSync(join(agent, "prompts"), { recursive: true });
+	writeFileSync(join(agent, "skills", "frontend", "SKILL.md"), "---\nname: frontend\n---\n");
+	writeFileSync(join(agent, "prompts", "review.md"), "x");
+	writeFileSync(join(agent, "AGENTS.md"), "notes");
+	writeFileSync(join(agent, "auth.json"), "{}");
+	writeFileSync(join(agent, "mcp-auth.json"), "{}");
+	// A link out of skills/ to a sign-in file is judged by where it lands.
+	symlinkSync(join(agent, "auth.json"), join(agent, "skills", "frontend", "notes.md"));
+	for (const dir of [undefined, agent]) {
+		if (dir) process.env.PI_CODING_AGENT_DIR = dir;
+		else delete process.env.PI_CODING_AGENT_DIR;
+		try {
+			for (const path of [join(agent, "skills", "frontend", "SKILL.md"), join(agent, "prompts", "review.md"), join(agent, "AGENTS.md")]) {
+				assert.equal(secretReadRisk("read", { path }, project), null, `${dir ?? "HOME"}: ${path}`);
+			}
+			for (const path of [join(agent, "auth.json"), join(agent, "mcp-auth.json"), join(agent, "skills", "frontend", "notes.md")]) {
+				assert.equal(secretReadRisk("read", { path }, project), SECRET, `${dir ?? "HOME"}: ${path}`);
+			}
+		} finally {
+			delete process.env.PI_CODING_AGENT_DIR;
+		}
+	}
+});
+
 test("bash that names the secrets or prints the environment is asked about", () => {
 	for (const command of [
 		"cat ~/.griphub/env",

@@ -1206,7 +1206,10 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				]
 					.filter(Boolean)
 					.join("\n");
-				return text(untrusted(`web_fetch:${page.url}`, `${head}\n\n${chunk}`));
+				// The chunk is already cut to [max] (and the header names the next offset from it), so the frame must not cut
+				// it again: with its default cap, maxChars above that cap silently lost the text between the two.
+				const body = `${head}\n\n${chunk}`;
+				return text(untrusted(`web_fetch:${page.url}`, body, body.length));
 			},
 		},
 		{

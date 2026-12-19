@@ -116,6 +116,21 @@ test("AGT-06: a local MCP server gets a base environment plus its own values, ne
 	}
 });
 
+test("AGT-06: a local MCP server keeps the runtime variables the phone needs to start node and the container", () => {
+	const keys = ["LD_LIBRARY_PATH", "GRIPHUB_ROOTFS", "GRIPHUB_PROOT", "GRIPHUB_PROOT_LOADER", "GRIPHUB_FILES", "GRIPHUB_HOME", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"];
+	const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+	try {
+		for (const k of keys) process.env[k] = `/runtime/${k}`;
+		const env = mcpEnv({});
+		for (const k of keys) assert.equal(env[k], `/runtime/${k}`, `${k} is passed on`);
+	} finally {
+		for (const k of keys) {
+			if (saved[k] === undefined) delete process.env[k];
+			else process.env[k] = saved[k];
+		}
+	}
+});
+
 test("AGT-06: MCP URLs are http(s) only, and plain http only on this machine", async () => {
 	for (const url of ["ftp://example.test/mcp", "file:///tmp/socket", "javascript:alert(1)", "not a url", "http://example.test/mcp", "http://192.168.1.5:3000"]) {
 		assert.throws(() => checkMcpUrl(url), undefined, url);

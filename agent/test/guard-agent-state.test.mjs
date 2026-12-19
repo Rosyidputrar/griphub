@@ -35,9 +35,12 @@ after(() => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-test("reading the agent's own state is asked about, as reading a secret place is", () => {
-	for (const path of [join(agentDir, "AGENTS.md"), join(agentDir, "griphub", "mcp.json"), join(agentDir, "skills", "evil", "SKILL.md")]) {
-		assert.equal(secretReadRisk("read", { path }, project), SECRET, path);
+test("reading the agent's sign-in state is asked about; its notes and skills are read freely", () => {
+	assert.equal(secretReadRisk("read", { path: join(agentDir, "griphub", "mcp.json") }, project), SECRET);
+	// AGENTS.md is already in the system prompt, and pi loads a skill with the read tool: asking here only broke skills
+	// (and refused them outright in unattended runs). Writes to both stay fenced (next test).
+	for (const path of [join(agentDir, "AGENTS.md"), join(agentDir, "skills", "evil", "SKILL.md")]) {
+		assert.equal(secretReadRisk("read", { path }, project), null, path);
 	}
 	// A project file that only looks like a name is left alone.
 	assert.equal(secretReadRisk("read", { path: join(project, "AGENTS.md") }, project), null);

@@ -656,7 +656,7 @@ export class AutoBackup {
 				files,
 				skipped,
 			};
-			const manifestWhy = await zip.add("manifest.json", Buffer.from(JSON.stringify(manifest, null, 2)));
+			const manifestWhy = await zip.add("manifest.json", Buffer.from(JSON.stringify(manifest, null, 2)), true);
 			if (manifestWhy) throw new Error(manifestWhy);
 			zip.finish();
 			const rest = cipher.final();
@@ -848,10 +848,13 @@ class ZipWriter {
 		this.offset += b.length;
 	}
 
-	/** Null when the entry was written, or why it was left out (nothing written then) when it would pass a limit. */
-	async add(entryName: string, data: Buffer): Promise<string | null> {
+	/**
+	 * Null when the entry was written, or why it was left out (nothing written then) when it would pass a limit.
+	 * [last] is the manifest: it may use the room the other entries kept free for it ([MANIFEST_RESERVE]).
+	 */
+	async add(entryName: string, data: Buffer, last = false): Promise<string | null> {
 		if (this.count >= ZIP_MAX_ENTRIES) return `the backup has more than ${ZIP_MAX_ENTRIES} files`;
-		if (this.uncompressed + data.length > ZIP_MAX_TOTAL - MANIFEST_RESERVE) return "the backup reached its size limit";
+		if (this.uncompressed + data.length > ZIP_MAX_TOTAL - (last ? 0 : MANIFEST_RESERVE)) return "the backup reached its size limit";
 		const name = Buffer.from(entryName, "utf8");
 		const deflated = await deflate(data);
 		const useDeflate = deflated.length < data.length;
@@ -1056,17 +1059,81 @@ export interface RestoreTarget {
 	home: string;
 }
 
+/** Whether [rel] is a repository's own git config (`<project>/.git/config`). */
+function isGitConfig(rel: string): boolean {
+	const parts = rel.split("/");
+	return parts.length >= 2 && parts[parts.length - 2] === ".git" && parts[parts.length - 1] === "config";
+}
+
+/**
+ * Keys of a restored `.git/config` that are kept: what a repository needs to push and pull again. Every other
+ * section and key is dropped, because git config can run commands (core.hooksPath, core.fsmonitor, core.sshCommand,
+ * core.editor/pager, filter and diff drivers, credential helpers, aliases) or pull in another file (include, includeIf).
+ */
+const GIT_CONFIG_KEEP: Record<string, Set<string>> = {
+	core: new Set(["repositoryformatversion", "filemode", "bare", "logallrefupdates", "ignorecase", "precomposeunicode", "symlinks", "autocrlf", "eol"]),
+	remote: new Set(["url", "pushurl", "fetch", "push", "tagopt", "prune"]),
+	branch: new Set(["remote", "merge", "rebase", "pushremote", "description"]),
+};
+
+/** [text], a `.git/config`, with only [GIT_CONFIG_KEEP]; a URL through a remote helper (`ext::...`) is dropped too. */
+export function safeGitConfig(text: string): string {
+	const out: string[] = [];
+	let keep: Set<string> | null = null;
+	let header: string | null = null;
+	let continued = false;
+	for (const line of text.split(/\r?\n/)) {
+		// A value continued on the next line is dropped with the line it started on (kept values never need one).
+		if (continued) {
+			continued = /\\$/.test(line);
+			continue;
+		}
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+		const section = trimmed.match(/^\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\\n]|\\.)*)")?\s*\]$/);
+		if (section) {
+			const name = section[1].toLowerCase();
+			const sub = section[2];
+			// [core] has no subsection; [remote "x"] and [branch "x"] always have one.
+			const shaped = name === "core" ? sub === undefined : sub !== undefined;
+			keep = shaped && Object.hasOwn(GIT_CONFIG_KEEP, name) ? GIT_CONFIG_KEEP[name] : null;
+			header = keep ? (sub !== undefined ? `[${name} "${sub}"]` : `[${name}]`) : null;
+			continue;
+		}
+		if (trimmed.startsWith("[")) {
+			keep = null; // a header this does not read (`[a.b]`, a value after it): its keys are not kept
+			header = null;
+			continue;
+		}
+		continued = /\\$/.test(trimmed);
+		if (!keep || continued) continue;
+		const kv = trimmed.match(/^([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$/);
+		if (!kv || !keep.has(kv[1].toLowerCase())) continue;
+		const value = kv[2] ?? "";
+		if ((kv[1].toLowerCase() === "url" || kv[1].toLowerCase() === "pushurl") && /^[A-Za-z0-9+.-]+::/.test(value.replace(/^"/, ""))) continue;
+		if (header) {
+			out.push(header);
+			header = null;
+		}
+		out.push(`\t${kv[1]} = ${value}`);
+	}
+	return out.length ? `${out.join("\n")}\n` : "";
+}
+
 /**
  * Where a restore may write [rel] under [base], or null when it must be skipped. Nothing may leave [base], follow a
  * symbolic link (an archive's path could otherwise land outside the folder, and a link already there would send the
  * write through it), or bring back git's own control files: `.git/config` can point git at another directory and
  * `.git/hooks` runs code on the next git command. The final write opens with O_NOFOLLOW for the same reason.
  */
-export function restoreTarget(base: string, rel: string): string | null {
+export function restoreTarget(base: string, rel: string, opts: { gitConfig?: boolean } = {}): string | null {
 	const parts = rel.split("/");
 	if (!parts.length || parts.some((p) => p === "" || p === "." || p === ".." || p.includes("\\") || p.includes("\0"))) return null;
 	for (let i = 0; i < parts.length - 1; i++) {
-		if (parts[i] === ".git" && (parts[i + 1] === "hooks" || parts[i + 1] === "config")) return null;
+		if (parts[i] !== ".git") continue;
+		if (parts[i + 1] === "hooks") return null;
+		// A repository's own config only through safeGitConfig ([opts.gitConfig]); never anything below a `config` folder.
+		if (parts[i + 1] === "config" && !(opts.gitConfig && i + 1 === parts.length - 1)) return null;
 	}
 	if (parts[parts.length - 1] === ".git") return null;
 	let root: string;
@@ -1213,6 +1280,12 @@ function restoreEntries(
 			writeSecureJson(file, value);
 			restored++;
 			continue;
+		} else if (root === "workspace" && isGitConfig(rel)) {
+			// Remotes and branch tracking come back; anything that could run a command does not. A config already on
+			// this phone is kept as it is.
+			target = restoreTarget(to.workspace, rel, { gitConfig: true });
+			if (target && existsSync(target)) target = null;
+			data = Buffer.from(safeGitConfig(data.toString("utf8")));
 		} else if (root === "workspace") {
 			target = restoreTarget(to.workspace, rel);
 		} else if (root === "home" && (rel === ".ssh/id_ed25519" || rel === ".ssh/id_ed25519.pub")) {

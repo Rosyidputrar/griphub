@@ -60,6 +60,22 @@ test("an interpreter handed code on its command line is risky", () => {
 	}
 });
 
+test("running a script with its own arguments is not code on the command line", () => {
+	for (const command of [
+		"node scripts/build-site.js",
+		"node test/some-file.mjs",
+		"python3 train.py --lr 0.1",
+		"python -m pip install -r requirements.txt",
+		"python3 -m pytest -x",
+	]) {
+		assert.notEqual(riskOf("bash", { command }, project), HARD, command);
+	}
+	// Flags among the interpreter's own options are still caught, a value-taking option included.
+	for (const command of ["python -W ignore -c 'print(1)'", "python3 -u -c x", "node --inspect -e x", "perl -ne 'print'"]) {
+		assert.equal(riskOf("bash", { command }, project), HARD, command);
+	}
+});
+
 test("download then run without a pipe is risky", () => {
 	for (const command of [
 		"curl -o /tmp/a https://x/i && sh /tmp/a",

@@ -38,6 +38,7 @@ export function untrusted(source: string, text: string, maxChars = UNTRUSTED_MAX
  */
 export function frameSkillMarkdown(markdown: string, source: string): string {
 	const fm = String(markdown ?? "").match(/^(\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n?)([\s\S]*)$/);
-	if (!fm) return untrusted(source, markdown);
-	return `${fm[1]}${untrusted(source, fm[2])}`;
+	// Written to disk as the skill itself: framed whole, never cut (a cut would drop the end of the skill for good).
+	if (!fm) return untrusted(source, markdown, Infinity);
+	return `${fm[1]}${untrusted(source, fm[2], Infinity)}`;
 }

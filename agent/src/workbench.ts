@@ -548,7 +548,7 @@ export function writeZip(entries: { name: string; data: Buffer }[]): Buffer {
 }
 
 /** Caps for a zip this app reads: a user-chosen restore must never be a way to run the host out of memory. */
-const ZIP_MAX_ENTRIES = 20_000;
+export const ZIP_MAX_ENTRIES = 20_000;
 export const ZIP_MAX_ENTRY = 256 * 1024 * 1024;
 export const ZIP_MAX_TOTAL = 1024 * 1024 * 1024;
 

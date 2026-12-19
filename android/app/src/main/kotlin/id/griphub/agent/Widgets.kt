@@ -75,7 +75,13 @@ class WidgetActionActivity : Activity() {
             // The model's mark: the app, at the model picker.
             "model" -> startActivity(appWith(mapOf("action" to "pick_model")))
             "voice" -> if (!Overlay.openPanel(this, Intent(PanelActivity.ACTION_VOICE))) {
-                startActivity(Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_VOICE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                // startActivity leaves callingPackage empty, so BridgeActivity accepts the voice action by its token.
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .setAction(MainActivity.ACTION_VOICE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(Notifications.EXTRA_TOKEN, Notifications.token(this)),
+                )
             }
             else -> if (!Overlay.openPanel(this, null)) startActivity(appWith(mapOf("action" to "new_plain_chat")))
         }

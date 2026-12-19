@@ -81,7 +81,7 @@ function csp(headers) {
 	);
 }
 
-test("a preview page cannot send the token out: the CSP blocks external connect, forms, base, scripts and images", async (t) => {
+test("a preview page cannot send the token out: the CSP blocks external connect, forms and base, and names its CDNs", async (t) => {
 	const { site, preview } = setup(t);
 	const { port, token } = await preview.serve(site);
 	const page = csp((await get(port, `/${token}/`)).headers);
@@ -92,8 +92,14 @@ test("a preview page cannot send the token out: the CSP blocks external connect,
 	assert.equal(page["object-src"], "'none'");
 	for (const d of ["script-src", "img-src", "style-src", "font-src", "media-src"]) {
 		assert.match(page[d], /'self'/, `${d} allows the preview's own files`);
-		assert.ok(!/\bhttps?:|\*/.test(page[d]), `${d} names no outside origin: ${page[d]}`);
+		// Only named public CDNs: never a scheme on its own (`https:`), a wildcard, or plain http.
+		assert.ok(!/(?:^|\s)https?:(?:\s|$)|\*|http:\/\//.test(page[d]), `${d} names no open origin: ${page[d]}`);
 	}
+	// Pages the agent writes from a CDN (the web-app skill's advice) load their scripts, styles and fonts.
+	assert.match(page["script-src"], /https:\/\/cdn\.jsdelivr\.net/);
+	assert.match(page["script-src"], /https:\/\/cdn\.tailwindcss\.com/);
+	assert.match(page["style-src"], /https:\/\/fonts\.googleapis\.com/);
+	assert.match(page["font-src"], /https:\/\/fonts\.gstatic\.com/);
 	// The error answers are not a page that can reach out either.
 	assert.equal(csp((await get(port, `/${token}/nope`)).headers)["connect-src"], "'self'");
 });

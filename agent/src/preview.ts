@@ -46,18 +46,35 @@ interface Entry extends PreviewInfo {
 /**
  * What a preview page may reach. The page itself is arbitrary code the agent (or a project it cloned) wrote, and the
  * server's address carries the secret token, so the page must not be able to send it anywhere: no external connect,
- * form, base, script or image. Same-origin files (css, js, images, fonts), data: and blob: are what a local page needs.
+ * form or base, and scripts, styles, fonts and images only from the page's own files and the public CDNs above.
  */
+/**
+ * The public CDNs a generated page commonly loads from (the bundled web-app skill tells the agent to use CDN imports).
+ * Named hosts, not `https:`: a page allowed any origin could put the token in a script or image URL to a host its
+ * author reads the logs of. A CDN's request logs are not the page author's, so these do not carry the token anywhere.
+ */
+const CDN_CODE = [
+	"https://esm.sh",
+	"https://cdn.jsdelivr.net",
+	"https://unpkg.com",
+	"https://cdnjs.cloudflare.com",
+	"https://cdn.tailwindcss.com",
+	"https://cdn.skypack.dev",
+	"https://ga.jspm.io",
+].join(" ");
+const CDN_FONTS = "https://fonts.googleapis.com https://fonts.gstatic.com";
+const CDN_IMAGES = "https://images.unsplash.com https://picsum.photos https://fastly.picsum.photos https://placehold.co";
+
 const CSP = [
 	"default-src 'self'",
 	"base-uri 'none'",
 	"form-action 'none'",
 	"object-src 'none'",
 	"frame-ancestors 'none'",
-	"script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
-	"style-src 'self' 'unsafe-inline' data:",
-	"img-src 'self' data: blob:",
-	"font-src 'self' data:",
+	`script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ${CDN_CODE}`,
+	`style-src 'self' 'unsafe-inline' data: ${CDN_CODE} ${CDN_FONTS}`,
+	`img-src 'self' data: blob: ${CDN_CODE} ${CDN_IMAGES}`,
+	`font-src 'self' data: ${CDN_CODE} ${CDN_FONTS}`,
 	"media-src 'self' data: blob:",
 	"worker-src 'self' blob:",
 	"child-src 'self' blob:",

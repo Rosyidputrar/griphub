@@ -177,15 +177,38 @@ class Drafts {
     }
   }
 
-  /// JSON for the disk, with the oldest drafts dropped while it is over [_maxSavedChars].
+  /// JSON for the disk, under [_maxSavedChars]. A draft too long on its own has its text cut (never its attachments);
+  /// then the oldest drafts are dropped while it is still over. The newest draft is always kept: dropping every draft
+  /// for one huge one used to write `{}`, and the next start's [_prune] then deleted every attachment copy.
   String _encodeForDisk() {
-    final entries = _all.entries.toList();
-    var text = jsonEncode(_all);
-    while (text.length > _maxSavedChars && entries.isNotEmpty) {
+    final all = _all;
+    var text = jsonEncode(all);
+    if (text.length <= _maxSavedChars) return text;
+    final entries = [for (final e in all.entries) MapEntry(e.key, _fitted(e.value, _maxSavedChars ~/ 2))];
+    text = jsonEncode(Map.fromEntries(entries));
+    while (text.length > _maxSavedChars && entries.length > 1) {
       entries.removeAt(0);
       text = jsonEncode(Map.fromEntries(entries));
     }
     return text;
+  }
+
+  /// [entry] with its text cut until its JSON is at most [budget] characters (the copy in memory keeps all of it).
+  static Map<String, dynamic> _fitted(Map<String, dynamic> entry, int budget) {
+    var size = jsonEncode(entry).length;
+    if (size <= budget) return entry;
+    final full = entry['text'] as String? ?? '';
+    var keep = full.length;
+    final fitted = Map<String, dynamic>.of(entry);
+    while (size > budget && keep > 0) {
+      // Escapes can make the JSON longer than the text, so cut by the excess and check again.
+      keep = (keep - (size - budget)).clamp(0, keep - 1);
+      // Never end on half of a surrogate pair (an emoji cut in two).
+      if (keep > 0 && (full.codeUnitAt(keep - 1) & 0xFC00) == 0xD800) keep--;
+      fitted['text'] = full.substring(0, keep);
+      size = jsonEncode(fitted).length;
+    }
+    return fitted;
   }
 
   /// Registers a file that is being written off the UI thread (ui/chat_extras.dart pastes).

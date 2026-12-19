@@ -1,4 +1,6 @@
 // ARS-03 phase 15: loading a chat's history, filling live entry ids and reading summarized turns.
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:griphub_agent/agent/chat_history.dart';
 import 'package:griphub_agent/agent/models.dart';
@@ -71,6 +73,42 @@ void main() {
     expect(routing, 1);
     expect(memory, 1);
     expect(notices, 1);
+  });
+
+  test('of two loads at once the later one wins, even when the earlier answer arrives first', () async {
+    final answers = <Completer<Object?>>[];
+    history = ChatHistory(
+      call: (type, args) {
+        if (type == 'messages') {
+          final c = Completer<Object?>();
+          answers.add(c);
+          return c.future;
+        }
+        return Future.value(const []);
+      },
+      transcript: transcript,
+      sessionId: () => session,
+      resetTranscript: () {
+        resets++;
+        transcript.reset();
+      },
+      applyQueue: queues.add,
+      loadRoutingLog: (_) async => routing++,
+      loadMemoryDecisions: (_) async => memory++,
+      notify: () => notices++,
+    );
+    final first = history.load(); // e.g. a reconnect
+    final second = history.load(); // e.g. the reload after an edit
+    answers[0].complete([
+      {'role': 'user', 'content': 'before the edit'},
+    ]);
+    await first;
+    answers[1].complete([
+      {'role': 'user', 'content': 'after the edit'},
+    ]);
+    await second;
+    expect(transcript.entries.whereType<UserEntry>().map((e) => e.text), ['after the edit']);
+    expect(resets, 1, reason: 'the earlier answer never touched the transcript');
   });
 
   test('fillEntryIds fills live user messages and notifies', () async {

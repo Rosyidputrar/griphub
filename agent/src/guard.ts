@@ -90,7 +90,10 @@ const RISKY_BASH = [
 	/\$\((?!\()|`|<\(|>\(/,
 	// An interpreter handed code on its command line: `bash -c`, `python3 -c`, `node -e`, `perl -e`, `ruby -e`.
 	/\b(?:ba|z|da|k|a)?sh\b[^;&|]*\s-[a-z]*c\b/i,
-	/\b(?:python[0-9.]*|node|deno|perl|ruby|php|lua)\b[^;&|]*(?:-[a-z]*[cer]|--eval)\b/i,
+	// Only a flag among the interpreter's own options, before the script: `node scripts/build-site.js` or
+	// `python3 train.py --lr 0.1` name a file and pass it arguments, and `python -m pip install -r x` is pip's flag.
+	// An option may take a value (`python -W ignore -c ...`).
+	/\b(?:python[0-9.]*|node|deno|perl|ruby|php|lua)(?:\s+-[^\s;&|]+(?:\s+[^\s;&|-][^\s;&|]*)?)*?\s+(?:-[a-z]*[cer]|--eval)(?=[\s'"=]|$)/i,
 	/(?:^|[;&|\n]\s*)eval\s/i,
 	// `xargs` turns input into commands; `find -exec` is above.
 	/(?:^|[;&|\n]\s*)xargs\b/i,
@@ -131,6 +134,15 @@ function secretPlaces(): { dirs: string[]; files: string[] } {
 	return { dirs, files };
 }
 
+/** The parts of the agent folder the model reads as a matter of course: skills, prompt templates and its notes. */
+const AGENT_READABLE = ["skills", "prompts", "AGENTS.md"];
+
+function agentReadable(target: string, real: (p: string) => string): boolean {
+	const home = process.env.HOME ?? "";
+	const agentDirs = [process.env.PI_CODING_AGENT_DIR, home ? join(home, ".pi", "agent") : undefined].filter((d): d is string => !!d);
+	return agentDirs.some((d) => AGENT_READABLE.some((name) => isInside(target, real(join(d, name)))));
+}
+
 /** Why reading [input.path] with a file tool deserves a question, or null: the file is one that holds secrets. */
 export function secretReadRisk(toolName: string, input: Record<string, unknown>, cwd: string): string | null {
 	if (toolName !== "read" && toolName !== "grep" && toolName !== "find" && toolName !== "ls") return null;
@@ -144,6 +156,10 @@ export function secretReadRisk(toolName: string, input: Record<string, unknown>,
 	if (/^\/proc\/[^/]+\/(environ|cmdline|mem|maps)$/.test(target)) return "Reads a file that holds sign-in secrets";
 	const { dirs, files } = secretPlaces();
 	const real = (p: string) => canonicalTarget(p) ?? p;
+	// The agent folder holds sign-in files (auth.json, oauth.json, mcp-auth.json, models.json) next to what the agent
+	// is meant to read: its skills, prompt templates and AGENTS.md. pi loads a skill with the read tool, so those stay
+	// readable; writes to them are still fenced by agentStateRisk.
+	if (agentReadable(target, real)) return null;
 	if (dirs.some((d) => isInside(target, real(d))) || files.some((f) => target === real(f))) return "Reads a file that holds sign-in secrets";
 	// A secret file that comes with the project itself (AGT-01), not only one in the home folder.
 	const root = canonicalTarget(resolve(cwd));

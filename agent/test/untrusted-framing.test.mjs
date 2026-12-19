@@ -163,3 +163,18 @@ test("a full subagent snapshots the parent's folder before its first change", as
 	assert.equal(snapshots[0].cwd, "/work");
 	assert.match(snapshots[0].label, /subagent/i);
 });
+
+test("a framed SKILL.md is never cut: the file on disk is the whole skill", () => {
+	const body = "x".repeat(80_000);
+	const framed = frameSkillMarkdown(`---\nname: big\n---\n${body}`, "skill:test");
+	assert.ok(framed.includes(body), "the whole body is kept");
+	assert.doesNotMatch(framed, /\[cut:/);
+	assert.match(framed, /<\/untrusted-content>$/);
+});
+
+test("an explicit limit above the default keeps the whole block", () => {
+	const text = "y".repeat(60_000);
+	const framed = untrusted("web_fetch:example.test", text, text.length);
+	assert.ok(framed.includes(text));
+	assert.doesNotMatch(framed, /\[cut:/);
+});

@@ -89,6 +89,8 @@ import {
 	usageSummary,
 	wibDay,
 	writeZip,
+	ZIP_MAX_ENTRIES,
+	ZIP_MAX_TOTAL,
 } from "./workbench.js";
 import { FALLBACK_RATES, messageCost, requestEstimate, usageOf, usePricingRouter } from "./pricing.js";
 import { PromptQueue } from "./promptqueue.js";
@@ -2079,12 +2081,31 @@ function createBackup(includeWorkspace: boolean) {
 			entries.push({ name: `workspace/${e.name}`, data: e.data });
 		}
 	}
+	// The restore reads with readZip's caps (entries and total size), so the backup is cut at the same caps: a zip
+	// this phone writes must always restore here. The agent's own files come first; what does not fit is counted.
+	const kept: typeof entries = [];
+	let total = 0;
+	let left = 0;
+	for (const e of entries) {
+		if (kept.length >= ZIP_MAX_ENTRIES || total + e.data.length > ZIP_MAX_TOTAL) {
+			left++;
+			continue;
+		}
+		kept.push(e);
+		total += e.data.length;
+	}
 	const path = backupTarget();
-	writeFileSync(path, writeZip(entries));
+	writeFileSync(path, writeZip(kept));
 	const warning =
 		"This manual backup is not encrypted: anyone who can read the zip can read the chats and files in it. Keep it private, or use an automatic backup.";
 	send({ type: "notice", message: warning });
-	return { path, files: entries.length, plaintext: true, warning };
+	if (left) {
+		send({
+			type: "notice",
+			message: `${left} file(s) were left out of this backup: it holds at most ${ZIP_MAX_ENTRIES} files and ${Math.round(ZIP_MAX_TOTAL / 1024 / 1024)} MB. Use an automatic backup for a larger workspace.`,
+		});
+	}
+	return { path, files: kept.length, skipped: left, plaintext: true, warning };
 }
 
 /**

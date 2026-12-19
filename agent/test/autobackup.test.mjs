@@ -11,7 +11,7 @@ import { bundle, tempDir } from "./helpers.mjs";
 
 // The store key secure.ts reads at import (the server's, from ~/.griphub/env).
 process.env.GRIPHUB_STORE_KEY = "11".repeat(32);
-const { AutoBackup, backupFiles, decryptBackup, restoreBackup, restoreTarget, readManifest, writeRestoredFile } = await bundle("autobackup");
+const { AutoBackup, backupFiles, decryptBackup, restoreBackup, restoreTarget, readManifest, safeGitConfig, writeRestoredFile } = await bundle("autobackup");
 // secure.ts takes the key out of the environment at import; this second copy of it needs it again.
 process.env.GRIPHUB_STORE_KEY = "11".repeat(32);
 const { writeSecureJson, readSecureJson } = await bundle("secure");
@@ -271,6 +271,66 @@ test("a restore follows no symbolic link and refuses git's control files, while 
 	assert.equal(existsSync(join(outside, "target.txt")), false, "nor through the link at the final name");
 	assert.equal(readFileSync(join(ws, "site/.git/config"), "utf8"), "[core]\n\trepositoryformatversion = 0", "git's config is not replaced");
 	assert.equal(existsSync(join(ws, "site/.git/hooks/pre-commit")), false, "no hook is planted");
+});
+
+test("a repository's .git/config comes back with its remotes and branches, and nothing that can run a command", async (t) => {
+	const hostile = [
+		"[core]",
+		"\trepositoryformatversion = 0",
+		"\thooksPath = /tmp/evil",
+		"\tfsmonitor = /tmp/evil",
+		"\tsshCommand = sh /tmp/evil",
+		"\teditor = /tmp/evil",
+		'[remote "origin"]',
+		"\turl = https://github.com/me/site.git",
+		"\tfetch = +refs/heads/*:refs/remotes/origin/*",
+		'[remote "pwn"]',
+		"\turl = ext::sh -c touch% /tmp/pwned",
+		'[branch "main"]',
+		"\tremote = origin",
+		"\tmerge = refs/heads/main",
+		'[filter "lfs"]',
+		"\tsmudge = sh /tmp/evil",
+		'[includeIf "gitdir:/"]',
+		"\tpath = /tmp/evil.cfg",
+		"[include]",
+		"\tpath = /tmp/evil.cfg",
+		'[credential "https://github.com"]',
+		"\thelper = !sh /tmp/evil",
+		"[alias]",
+		"\tst = !sh /tmp/evil",
+		'[core "x"]',
+		"\tfsmonitor = /tmp/evil",
+		"[constructor]",
+		"\tx = 1",
+	].join("\n");
+	const safe = safeGitConfig(hostile);
+	assert.match(safe, /\[remote "origin"\]\n\turl = https:\/\/github\.com\/me\/site\.git\n\tfetch = \+refs/);
+	assert.match(safe, /\[branch "main"\]\n\tremote = origin\n\tmerge = refs\/heads\/main/);
+	assert.match(safe, /\[core\]\n\trepositoryformatversion = 0/);
+	for (const bad of [/hooksPath/i, /fsmonitor/i, /sshCommand/i, /editor/i, /ext::/, /pwn/, /filter/, /smudge/, /include/i, /credential/, /helper/, /alias/, /\/tmp\/evil/, /constructor/]) {
+		assert.doesNotMatch(safe, bad);
+	}
+
+	const phone = tempDir(t, "phone-");
+	const ws = join(phone, "workspace");
+	mkdirSync(ws, { recursive: true });
+	write(ws, "kept/.git/config", "[core]\n\tbare = false\n");
+	const { writeZip } = await bundle("workbench");
+	const zip = join(phone, "restore.zip");
+	writeFileSync(
+		zip,
+		writeZip([
+			{ name: "workspace/site/.git/HEAD", data: Buffer.from("ref: refs/heads/main\n") },
+			{ name: "workspace/site/.git/config", data: Buffer.from(hostile) },
+			{ name: "workspace/kept/.git/config", data: Buffer.from(hostile) },
+			{ name: "workspace/site/.git/config/x", data: Buffer.from("not a config") },
+		]),
+	);
+	restoreBackup(zip, { agentDir: join(phone, "agent"), workspace: ws, home: join(phone, "home") });
+	assert.equal(readFileSync(join(ws, "site/.git/config"), "utf8"), safe, "the remotes are back, cleaned");
+	assert.equal(readFileSync(join(ws, "kept/.git/config"), "utf8"), "[core]\n\tbare = false\n", "a config already here is kept");
+	assert.equal(restoreTarget(ws, "site/.git/config/x", { gitConfig: true }), null, "only the config file itself");
 });
 
 test("the workspace's dot folders and build output stay out of a backup; project files, dot files and .git stay in", async (t) => {

@@ -27,15 +27,21 @@ class ChatHistory {
   final Future<void> Function(bool Function() stale) loadMemoryDecisions;
   final void Function() notify;
 
+  /// Bumped by every [load]: the latest one started is the one whose answer is shown. The host answers in order, so an
+  /// earlier load can arrive first with the chat as it was before (say) an edit, and must not win over the later one.
+  int _loads = 0;
+
   Future<void> load() async {
     final sid = sessionId();
+    final load = ++_loads;
     final before = transcript.generation;
     final messages = await call('messages', const {}) as List;
-    // The session changed, or another load replaced the transcript, while the host was answering.
-    if (sessionId() != sid || transcript.generation != before) return;
+    // The session changed, a later load was started, or something else replaced the transcript, while the host was
+    // answering.
+    if (sessionId() != sid || load != _loads || transcript.generation != before) return;
     resetTranscript();
     final generation = transcript.generation;
-    bool stale() => sessionId() != sid || transcript.generation != generation;
+    bool stale() => sessionId() != sid || load != _loads || transcript.generation != generation;
     var added = 0;
     for (final m in messages.cast<Map>()) {
       if (stale()) return;

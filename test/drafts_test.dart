@@ -88,4 +88,19 @@ void main() {
     // In memory nothing is lost: only what is written is bounded.
     expect(drafts.get('big0'), hasLength(100 * 1024));
   });
+
+  test('one draft longer than the file allows keeps the other drafts and their attachments', () async {
+    final picked = File('${root.path}/keep.jpg')..writeAsStringSync('jpeg bytes');
+    await drafts.setFiles('with-file', [(path: picked.path, name: 'keep.jpg', mime: 'image/jpeg')]);
+    drafts.set('small', 'a short draft');
+    drafts.set('huge', 'y' * (600 * 1024));
+    await drafts.flush();
+    final saved = jsonDecode(File('${root.path}/drafts.json').readAsStringSync()) as Map;
+    expect(saved.keys, containsAll(['with-file', 'small', 'huge']), reason: 'nothing is dropped for one long draft');
+    expect((saved['small'] as Map)['text'], 'a short draft');
+    expect((saved['with-file'] as Map)['files'], hasLength(1));
+    expect(((saved['huge'] as Map)['text'] as String).length, lessThan(600 * 1024), reason: 'only its text is cut');
+    expect(File('${root.path}/drafts.json').lengthSync(), lessThanOrEqualTo(512 * 1024));
+    expect(drafts.get('huge'), hasLength(600 * 1024), reason: 'the copy in memory is whole');
+  });
 }
