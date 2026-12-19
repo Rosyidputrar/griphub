@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
+
 import 'sent_attachments.dart';
 
 class ModelInfo {
@@ -146,9 +148,14 @@ class SessionSummary {
 sealed class ChatEntry {}
 
 class UserEntry extends ChatEntry {
-  UserEntry(this.text, {this.images = 0, this.attachments = const [], this.visionReads = const []});
+  UserEntry(this.text, {this.images = 0, this.attachments = const [], this.visionReads = const [], this.entryId});
   final String text;
   final int images;
+
+  /// The session entry this message was sent as, said by the host (griphubEntryId). Rewinding or forking names that
+  /// entry: an ordinal over the transcript is wrong once a summary has hidden the older turns. Null on an older host,
+  /// and until the host says for a message heard live.
+  String? entryId;
 
   /// The pictures of this message (or of an earlier one it asks about) read into text by a vision model for a model
   /// that cannot read them (agent/src/visiontranslate.ts). Hidden from the bubble; the answer's footer names the reader.
@@ -440,24 +447,70 @@ class ImageJob {
   }
 }
 
-/// A picture a tool returned, decoded once.
-typedef ToolImage = ({Uint8List bytes, String mimeType});
+/// A picture a tool returned. It keeps the result's base64 text until a card shows it, so loading a long chat never
+/// decodes every picture up front (PERF-02). [bytes] decodes lazily and caches the result; [decode] does the work off
+/// the UI isolate for pictures that are not tiny.
+class ToolImage {
+  ToolImage(this._data, this.mimeType);
+
+  String? _data;
+  final String mimeType;
+  Uint8List? _decoded;
+
+  /// The decoded bytes, when a card already asked for them.
+  Uint8List? get decoded => _decoded;
+
+  /// Length of the still-encoded picture (0 once decoded), so a card can skip the isolate hop for tiny pictures.
+  int get encodedLength => _data?.length ?? 0;
+
+  /// A thumbnail can decode this one inline; bigger ones use [decode].
+  bool get small => encodedLength <= _inlineDecodeMax;
+
+  /// Decodes now. A card that already shows the picture uses this; loading history does not.
+  Uint8List get bytes {
+    final cached = _decoded;
+    if (cached != null) return cached;
+    final decoded = base64Decode(_data!);
+    _data = null;
+    return _decoded = decoded;
+  }
+
+  /// Decodes off the UI isolate when the picture is big enough to matter; small ones are cheaper inline.
+  Future<Uint8List> decode() async {
+    final cached = _decoded;
+    if (cached != null) return cached;
+    final data = _data!;
+    final decoded = data.length > _inlineDecodeMax ? await compute(_decodeBase64Image, data) : base64Decode(data);
+    _data = null;
+    return _decoded = decoded;
+  }
+}
+
+Uint8List _decodeBase64Image(String data) => base64Decode(data);
+
+/// A card skips the isolate for pictures under this encoded size (Dart's base64 decode is quick at that size).
+const _inlineDecodeMax = 256 * 1024;
 
 /// Pictures a card shows at most; a result with more says how many there were.
 const maxToolImages = 4;
 
-/// The pictures in a tool result's [content] (`{type: image, data: <base64>, mimeType}` blocks). Blocks that do not
-/// decode are skipped.
-List<ToolImage> contentImageData(dynamic content) {
+/// No single tool picture over this many decoded bytes is kept: a result that big is not shown as a thumbnail.
+const maxToolImageBytes = 8 * 1024 * 1024;
+final _base64Shape = RegExp(r'^[A-Za-z0-9+/]+={0,2}$');
+
+/// The pictures in a tool result's [content] (`{type: image, data: <base64>, mimeType}` blocks). Blocks that are not
+/// base64, or are over [maxBytes] (decoded size), are skipped. Nothing is decoded here: [ToolImage.bytes] does that
+/// when a card is on screen.
+List<ToolImage> contentImageData(dynamic content, {int maxBytes = maxToolImageBytes}) {
   if (content is! List) return const [];
+  final maxChars = (maxBytes + 2) ~/ 3 * 4;
   final out = <ToolImage>[];
   for (final c in content.whereType<Map>()) {
-    if (c['type'] != 'image' || c['data'] is! String) continue;
-    try {
-      out.add((bytes: base64Decode(c['data'] as String), mimeType: c['mimeType'] as String? ?? 'image/png'));
-    } on FormatException {
-      continue;
-    }
+    if (c['type'] != 'image') continue;
+    final data = c['data'];
+    if (data is! String || data.isEmpty || data.length > maxChars) continue;
+    if (data.length % 4 != 0 || !_base64Shape.hasMatch(data)) continue;
+    out.add(ToolImage(data, c['mimeType'] as String? ?? 'image/png'));
     if (out.length == maxToolImages) break;
   }
   return out;
@@ -774,6 +827,25 @@ Map<int, TurnFooter> turnFooters(List<ChatEntry> entries, {required bool busy}) 
   }
   close(entries.length, last: true);
   return out;
+}
+
+/// Keeps [turnFooters] for a transcript version, so a streaming rebuild does not rescan every completed turn and copy
+/// its final answer again (PERF-05). [version] changes when the transcript's structure or a turn's final reply does.
+class TurnFooterCache {
+  List<ChatEntry>? _entries;
+  int _version = -1;
+  bool _busy = false;
+  Map<int, TurnFooter>? _footers;
+
+  Map<int, TurnFooter> of(List<ChatEntry> entries, {required bool busy, required int version}) {
+    final cached = _footers;
+    if (cached != null && identical(_entries, entries) && _version == version && _busy == busy) return cached;
+    final out = turnFooters(entries, busy: busy);
+    _entries = entries;
+    _version = version;
+    _busy = busy;
+    return _footers = out;
+  }
 }
 
 /// Tokens the running turn has used so far: its finished model requests since the last user message (or job result).

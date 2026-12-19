@@ -180,7 +180,7 @@ class _ReviewScreenState extends State<ReviewScreen> with BusyActions {
           ),
         ],
       ),
-      body: _error != null
+      body: ContentWidth(child: _error != null
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -237,7 +237,7 @@ class _ReviewScreenState extends State<ReviewScreen> with BusyActions {
                 ),
                 _composer(r),
               ],
-            ),
+            )),
     );
   }
 

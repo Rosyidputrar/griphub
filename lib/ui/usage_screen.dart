@@ -270,7 +270,7 @@ class _UsageScreenState extends State<UsageScreen> {
           ),
         ],
       ),
-      body: RefreshIndicator(
+      body: ContentWidth(child: RefreshIndicator(
         onRefresh: () async {
           await Future.wait([_load(), _loadAccount(force: true)]);
         },
@@ -385,6 +385,7 @@ class _UsageScreenState extends State<UsageScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

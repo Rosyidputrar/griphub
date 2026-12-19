@@ -26,6 +26,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { atomicWrite } from "./state.js";
+import { readCapped } from "./web.js";
 
 export const ROUTER_ORIGIN = "https://griphubrouter.web.id";
 
@@ -453,7 +454,8 @@ export class Router {
 			signal: AbortSignal.timeout(30_000),
 		});
 		if (res.status === 429) this.backoffUntil = this.now() + 60_000;
-		const text = await res.text();
+		// Bounded: a portal answer is small; an endless one must not fill the host's heap (NET-11).
+		const text = await readCapped(res, 2 * 1024 * 1024);
 		let body: any = null;
 		try {
 			body = JSON.parse(text);

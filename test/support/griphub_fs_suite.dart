@@ -115,7 +115,12 @@ void griphubFsSuite(FsVariant variant) {
       await settle(tester);
       final images = tester.widgetList<Image>(find.byType(Image)).toList();
       expect(images, isNotEmpty);
-      final shown = (images.first.image as FileImage).file;
+      final provider = images.first.image;
+      // The bubble shows the picture at 160 dp, so it decodes at 160 dp × the screen's density, not at the file's own
+      // size; the file it draws is still the (on a server: fetched) copy.
+      expect(provider, isA<ResizeImage>(), reason: 'a thumbnail decodes only what it draws');
+      expect((provider as ResizeImage).width, (160 * tester.view.devicePixelRatio).round());
+      final shown = (provider.imageProvider as FileImage).file;
       expect(shown.readAsBytesSync(), _png);
       if (variant.remote) {
         expect(shown.path, isNot(p('.attachments/1_0_shot.png')), reason: 'fetched to the phone');

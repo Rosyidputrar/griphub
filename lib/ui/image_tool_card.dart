@@ -7,8 +7,8 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_fs.dart';
 import '../agent/models.dart';
-import '../agent/pricing.dart';
 import 'attachment_viewer.dart';
+import 'format.dart';
 import 'i18n.dart';
 import 'live_clock.dart';
 import 'sheet.dart';
@@ -68,8 +68,8 @@ class ImageToolCard extends StatelessWidget {
         : tr('{d} of {n} pictures made').replaceAll('{d}', '${job.done}').replaceAll('{n}', '$n');
     final credits = job.credits;
     final cost = running
-        ? (job.rate == null ? null : '≈${_credits(job.rate! * n)}')
-        : (credits == null || job.done == 0 ? null : _credits(credits));
+        ? (job.rate == null ? null : '≈${formatCreditsLabel(job.rate! * n)}')
+        : (credits == null || job.done == 0 ? null : formatCreditsLabel(credits));
     final meta = [job.model, if (job.cheapest) tr('cheapest'), ?cost].join(' · ');
     final took = job.startedAt != null && job.finishedAt != null ? job.finishedAt!.difference(job.startedAt!) : null;
 
@@ -170,8 +170,6 @@ class ImageToolCard extends StatelessWidget {
     );
   }
 }
-
-String _credits(double v) => '${localNumber(formatCredits(v))} ${tr('credits')}';
 
 /// Why one picture failed, and whether it was billed: said every time, since the answer decides whether to try again.
 class _FailureLine extends StatelessWidget {

@@ -38,42 +38,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
           appBar: AppBar(
             title: Text(tr('Models & providers')),
           ),
-          body: ListView(
-            padding: const EdgeInsets.only(bottom: 32),
+          body: ContentWidth(child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
             children: [
-              _Header(tr('Provider')),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: SurfaceCard(
-                  onTap: () => Navigator.of(context)
-                      .push(MaterialPageRoute<bool>(builder: (_) => GripHubScreen(agent: agent))),
-                  child: Row(
-                    children: [
-                      const LogoMark(size: 44),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('GripHub Router', style: text.titleSmall),
-                            const SizedBox(height: 2),
-                            Text(
-                              connected ? '${grip!.modelCount} ${tr('models available')}' : tr('Not connected'),
-                              style: text.bodySmall?.copyWith(color: p.muted),
-                            ),
-                          ],
-                        ),
+              SectionLabel(tr('Provider')),
+              SurfaceCard(
+                onTap: () => Navigator.of(context)
+                    .push(MaterialPageRoute<bool>(builder: (_) => GripHubScreen(agent: agent))),
+                child: Row(
+                  children: [
+                    const LogoMark(size: 44),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('GripHub Router', style: text.titleSmall),
+                          const SizedBox(height: 2),
+                          Text(
+                            // The connection is a status, not a second widget in the row: a Pill beside the chevron
+                            // left the provider's name about 60 dp on a 320 dp phone at 1.3x.
+                            connected
+                                ? '${tr('Connected')} · ${grip!.modelCount} ${tr('models available')}'
+                                : tr('Not connected'),
+                            style: text.bodySmall?.copyWith(color: connected ? p.success : p.muted),
+                          ),
+                        ],
                       ),
-                      if (connected)
-                        Pill(tr('Connected'), color: p.success, dot: true)
-                      else
-                        Icon(LucideIcons.chevronRight, size: 18, color: p.faint),
-                    ],
-                  ),
+                    ),
+                    Icon(LucideIcons.chevronRight, size: 18, color: p.faint),
+                  ],
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                padding: const EdgeInsets.fromLTRB(4, 12, 0, 0),
                 child: Text(
                   tr(
                     'This build only connects to GripHub Router. One API key unlocks every model it serves.',
@@ -81,32 +79,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: text.bodySmall?.copyWith(color: p.muted),
                 ),
               ),
-              _Header(tr('Environment')),
+              SectionLabel(tr('Environment')),
               _InfoRow(tr('Agent engine (pi)'), agent.info['version']?.toString() ?? '—'),
               _InfoRow('Node.js', agent.info['node']?.toString() ?? '—'),
               _InfoRow('Workspace', agent.info['workspace']?.toString() ?? '—', monospace: true),
               _InfoRow('Agent directory', agent.info['agentDir']?.toString() ?? '—', monospace: true),
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                padding: const EdgeInsets.fromLTRB(4, 16, 0, 0),
                 child: OutlinedButton(onPressed: agent.busy ? null : agent.restart, child: Text(tr('Restart agent'))),
               ),
             ],
-          ),
+          )),
         );
       },
     );
   }
-}
-
-class _Header extends StatelessWidget {
-  const _Header(this.label);
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
-    child: Text(label.toUpperCase(), style: Theme.of(context).textTheme.labelSmall),
-  );
 }
 
 class _InfoRow extends StatelessWidget {
@@ -120,7 +107,7 @@ class _InfoRow extends StatelessWidget {
     final p = context.palette;
     final text = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

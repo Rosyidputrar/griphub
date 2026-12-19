@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GitHub (full) build only: the floating panel, the screen companion, and "All files access" for opening any folder
+     on the phone. The Play build (src/play) does not have any of these; it works inside the app's workspace. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The floating panel's bubble over other apps (Fitur 4); asked for only when the user first turns the panel on. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <!-- Screen companion (Fitur 5): capture with the user's consent each session, in a mediaProjection service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <!-- Lets sessions work in folders on shared storage (Download, Documents...). -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+
+    <application>
+        <!-- The floating panel (Fitur 4): a sheet over the app in use, the same app and chat as the main window. Not
+             exported: only the app's own ways in open it. Standard launch mode: opened for a selection it sits in that
+             app's task, so its answer can go back into the selection. -->
+        <activity
+            android:name=".PanelActivity"
+            android:exported="false"
+            android:label="@string/ask_griphub"
+            android:taskAffinity="id.griphub.agent.panel"
+            android:excludeFromRecents="true"
+            android:theme="@style/PanelTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/PanelTheme"
+              />
+        </activity>
+        <service
+            android:name=".CompanionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection"/>
+        <!-- Optional, turned on only by the user in Android's settings after the app explains it: reads the screen's
+             elements to point precisely. Read-only (no gestures, no actions); password fields are never read. -->
+        <service
+            android:name=".CompanionAccessibilityService"
+            android:exported="false"
+            android:label="@string/companion_a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/companion_accessibility"/>
+        </service>
+        <service
+            android:name=".BubbleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shows the user's floating assistant bubble over other apps while the user keeps it on screen"/>
+        </service>
+    </application>
+</manifest>

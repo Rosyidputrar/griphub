@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+export '../ui/format.dart' show formatBytes;
+
 /// A published GitHub release with the APK that fits this phone.
 class AppRelease {
   AppRelease({
@@ -26,6 +28,51 @@ class AppRelease {
   final int size;
   final String? sha256;
   final DateTime? publishedAt;
+}
+
+/// The APK built for this phone's preferred ABI, else a universal one.
+Map? pickReleaseAsset(List<Map> assets, List<String> abis) {
+  final apks = assets.where((a) => (a['name'] as String? ?? '').endsWith('.apk')).toList();
+  for (final abi in abis) {
+    for (final a in apks) {
+      if ((a['name'] as String).contains(abi)) return a;
+    }
+  }
+  for (final a in apks) {
+    if ((a['name'] as String).contains('universal')) return a;
+  }
+  return null;
+}
+
+/// Parses GitHub's release JSON into the update to offer, or null when it has no APK for this phone.
+/// Refuses a release without a `sha256:` digest, or one not served over HTTPS: the download could
+/// not be verified before the installer opens.
+AppRelease? parseRelease(Map<String, dynamic> json, {required List<String> abis, required String repo}) {
+  final assets = (json['assets'] as List? ?? const []).cast<Map>();
+  final asset = pickReleaseAsset(assets, abis);
+  if (asset == null) return null;
+  final digest = asset['digest'];
+  if (digest is! String || !digest.startsWith('sha256:')) {
+    throw const FormatException('The release has no SHA-256 digest, so it cannot be verified.');
+  }
+  final sha256 = digest.substring('sha256:'.length).toLowerCase();
+  if (sha256.isEmpty) {
+    throw const FormatException('The release has an empty SHA-256 digest, so it cannot be verified.');
+  }
+  final assetUrl = asset['browser_download_url'];
+  if (assetUrl is! String || Uri.tryParse(assetUrl)?.scheme.toLowerCase() != 'https') {
+    throw const FormatException('The update is not served over HTTPS.');
+  }
+  return AppRelease(
+    version: (json['tag_name'] as String).replaceFirst(RegExp('^v'), ''),
+    notes: (json['body'] as String? ?? '').trim(),
+    url: json['html_url'] as String? ?? 'https://github.com/$repo/releases',
+    assetName: asset['name'] as String,
+    assetUrl: assetUrl,
+    size: (asset['size'] as num?)?.toInt() ?? 0,
+    sha256: sha256,
+    publishedAt: DateTime.tryParse(json['published_at'] as String? ?? ''),
+  );
 }
 
 /// The system download of an update APK (android Updater.kt); it survives the app being closed.
@@ -61,6 +108,9 @@ class UpdateDownload {
 enum UpdatePhase { idle, checking, upToDate, available, downloading, ready, failed }
 
 /// Checks GitHub releases for a newer APK and drives the download and install. GitHub (full) build only.
+///
+/// A singleton (ARS-12) because it outlives every screen and holds one download; anything that belongs to one agent is
+/// constructed with that agent instead (see AgentClient).
 class Updater extends ChangeNotifier {
   Updater._();
   static final instance = Updater._();
@@ -92,6 +142,7 @@ class Updater extends ChangeNotifier {
   bool awaitingPermission = false;
 
   Timer? _poll;
+  Timer? _autoCheckTimer;
 
   /// Loads the saved state and picks up a download started before the app was closed.
   /// Returns the version just installed, if this launch is the first after an update.
@@ -123,6 +174,12 @@ class Updater extends ChangeNotifier {
       supported = false;
     }
     if (!supported) return null;
+
+    // App left open for days: keep the promise of a check every few hours, not only at a cold start (FUNC-C-08).
+    _autoCheckTimer?.cancel();
+    _autoCheckTimer = Timer.periodic(_autoInterval, (_) {
+      if (dueForAutoCheck && !download.active) check();
+    });
 
     String? justUpdated;
     await _refreshDownload();
@@ -176,21 +233,7 @@ class Updater extends ChangeNotifier {
         throw 'GitHub is limiting requests right now. Try again later.';
       }
       if (res.statusCode != 200) throw 'GitHub answered HTTP ${res.statusCode}';
-      final json = jsonDecode(body) as Map<String, dynamic>;
-      final assets = (json['assets'] as List? ?? const []).cast<Map>();
-      final asset = _pickAsset(assets);
-      if (asset == null) return null;
-      final digest = asset['digest'] as String?;
-      return AppRelease(
-        version: (json['tag_name'] as String).replaceFirst(RegExp('^v'), ''),
-        notes: (json['body'] as String? ?? '').trim(),
-        url: json['html_url'] as String? ?? 'https://github.com/$repo/releases',
-        assetName: asset['name'] as String,
-        assetUrl: asset['browser_download_url'] as String,
-        size: (asset['size'] as num?)?.toInt() ?? 0,
-        sha256: digest != null && digest.startsWith('sha256:') ? digest.substring(7) : null,
-        publishedAt: DateTime.tryParse(json['published_at'] as String? ?? ''),
-      );
+      return parseRelease(jsonDecode(body) as Map<String, dynamic>, abis: abis, repo: repo);
     } on SocketException {
       throw 'No internet connection';
     } on TimeoutException {
@@ -198,20 +241,6 @@ class Updater extends ChangeNotifier {
     } finally {
       client.close();
     }
-  }
-
-  /// The APK built for this phone's preferred ABI, else a universal one.
-  Map? _pickAsset(List<Map> assets) {
-    final apks = assets.where((a) => (a['name'] as String? ?? '').endsWith('.apk')).toList();
-    for (final abi in abis) {
-      for (final a in apks) {
-        if ((a['name'] as String).contains(abi)) return a;
-      }
-    }
-    for (final a in apks) {
-      if ((a['name'] as String).contains('universal')) return a;
-    }
-    return null;
   }
 
   Future<void> startDownload() async {
@@ -226,6 +255,9 @@ class Updater extends ChangeNotifier {
         'sha256': release.sha256,
       }))!,
     );
+    // Pick up the download now: this starts the progress timer and lets Install appear without
+    // waiting for the app to go to the background and come back.
+    await _refreshDownload();
     _syncPhase();
     notifyListeners();
   }
@@ -255,6 +287,11 @@ class Updater extends ChangeNotifier {
         _syncPhase();
         notifyListeners();
         return 'The downloaded file is gone. Please download it again.';
+      case 'missing_digest':
+        await _refreshDownload();
+        _syncPhase();
+        notifyListeners();
+        return 'This update has no SHA-256 checksum, so it cannot be installed.';
       default:
         return outcome.startsWith('error:') ? outcome.substring(6) : 'Could not open the installer';
     }
@@ -271,6 +308,9 @@ class Updater extends ChangeNotifier {
       final info = await _channel.invokeMapMethod<String, dynamic>('info');
       if (info?['canInstall'] == true && phase == UpdatePhase.ready) await install();
     }
+    // Back after hours in the background is the best moment to look for a release (FUNC-C-08). Never while a download
+    // is under way: that one already has its release.
+    if (dueForAutoCheck && !download.active) await check();
   }
 
   Future<void> skip(String version) async {
@@ -323,6 +363,7 @@ class Updater extends ChangeNotifier {
   @override
   void dispose() {
     _poll?.cancel();
+    _autoCheckTimer?.cancel();
     readyToInstall.close();
     super.dispose();
   }
@@ -343,11 +384,4 @@ int compareVersions(String a, String b) {
     if (d != 0) return d.sign;
   }
   return 0;
-}
-
-/// "37.4 MB" and the like.
-String formatBytes(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
-  return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
 }

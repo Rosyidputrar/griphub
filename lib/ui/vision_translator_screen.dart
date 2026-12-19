@@ -105,7 +105,7 @@ class _VisionTranslatorScreenState extends State<VisionTranslatorScreen> {
         final models = _models;
         return Scaffold(
           appBar: AppBar(title: Text(tr('Vision translator'))),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
             children: [
               PillSegments<String>(
@@ -216,6 +216,7 @@ class _VisionTranslatorScreenState extends State<VisionTranslatorScreen> {
                   ),
               ],
             ],
+          ),
           ),
         );
       },

@@ -8,12 +8,15 @@
  * (crawl) and take screenshots.
  */
 
-import { lookup as dnsLookup } from "node:dns";
+import dns from "node:dns";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { Type } from "typebox";
+import { Agent, fetch as undiciFetch } from "undici";
 import { KeyError, withKeys } from "./keyring.js";
+import { untrusted } from "./untrusted.js";
+import { isLoopbackHost } from "./netutil.js";
 
 const UA =
 	"Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36";
@@ -69,7 +72,7 @@ async function s1Request(path: string, key: string, body: unknown, signal?: Abor
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
 	if (!res.ok) {
-		const raw = await res.text().catch(() => "");
+		const raw = await readCapped(res, 256 * 1024).catch(() => "");
 		let message = "";
 		try {
 			const json = JSON.parse(raw);
@@ -90,7 +93,7 @@ export const S1_SOURCES = [
 
 async function s1Search(q: string, n: number, key: string, source: string | undefined, signal?: AbortSignal) {
 	const res = await s1Request("/search", key, { query: q, max_results: n, ...(source ? { search_service: source } : {}) }, signal);
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	return (body.results ?? []).map((r: any) => ({
 		title: r.title ?? "",
 		url: r.link ?? "",
@@ -104,7 +107,7 @@ export async function s1Crawl(url: string, keys: string[], signal?: AbortSignal)
 		"Search1API",
 		keys,
 		async (key) => {
-			const body = (await (await s1Request("/crawl", key, { url }, signal)).json()) as any;
+			const body = JSON.parse(await readCapped(await s1Request("/crawl", key, { url }, signal), 8 * 1024 * 1024)) as any;
 			const r = body.results ?? {};
 			return { url: r.link ?? url, title: r.title ?? "", text: r.content ?? "" };
 		},
@@ -129,10 +132,10 @@ export async function s1Screenshot(url: string, opts: ScreenshotOptions, keys: s
 			const type = res.headers.get("content-type") ?? "image/png";
 			// An error page answered with 200 must not be saved and shown as an image.
 			if (!type.startsWith("image/")) {
-				const text = (await res.text().catch(() => "")).slice(0, 200);
+				const text = (await readCapped(res, 256 * 1024).catch(() => "")).slice(0, 200);
 				throw new Error(`Search1API returned no image${text ? `: ${text}` : ""}`);
 			}
-			return { bytes: Buffer.from(await res.arrayBuffer()), mimeType: type.split(";")[0] };
+			return { bytes: Buffer.from(await readBytesCapped(res, 16 * 1024 * 1024)), mimeType: type.split(";")[0] };
 		},
 		s1KeyProblem,
 	);
@@ -152,7 +155,7 @@ export async function s1Usage(keys: string[]) {
 					const error = { 401: "invalid_key", 402: "no_credits", 429: "rate_limited" }[res.status] ?? `HTTP ${res.status}`;
 					return { usage: null, error };
 				}
-				return { usage: Number(((await res.json()) as any).usage ?? 0), error: null };
+				return { usage: Number((JSON.parse(await readCapped(res, 256 * 1024)) as any).usage ?? 0), error: null };
 			} catch (e) {
 				return { usage: null, error: (e as Error).message };
 			}
@@ -178,7 +181,7 @@ async function tinyfishSearch(q: string, n: number, key: string, signal?: AbortS
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
 	if (!res.ok) {
-		const raw = await res.text().catch(() => "");
+		const raw = await readCapped(res, 256 * 1024).catch(() => "");
 		let message = "";
 		try {
 			const json = JSON.parse(raw);
@@ -188,7 +191,7 @@ async function tinyfishSearch(q: string, n: number, key: string, signal?: AbortS
 		}
 		throw new KeyError(`TinyFish ${res.status}${message ? `: ${message}` : ""}`, res.status);
 	}
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	const results = Array.isArray(body?.results) ? body.results : [];
 	return results.slice(0, n).map((r: any) => ({
 		title: r.title ?? "",
@@ -206,7 +209,7 @@ async function braveSearch(q: string, n: number, key: string, signal?: AbortSign
 		signal,
 	});
 	if (!res.ok) throw new KeyError(`Brave ${res.status}`, res.status);
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	return (body.web?.results ?? []).map((r: any) => ({
 		title: r.title,
 		url: r.url,
@@ -222,7 +225,7 @@ async function tavilySearch(q: string, n: number, key: string, signal?: AbortSig
 		signal,
 	});
 	if (!res.ok) throw new KeyError(`Tavily ${res.status}`, res.status);
-	const body = (await res.json()) as any;
+	const body = JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	return (body.results ?? []).map((r: any) => ({ title: r.title, url: r.url, snippet: r.content ?? "" }));
 }
 
@@ -243,7 +246,7 @@ async function duckSearch(q: string, n: number, signal?: AbortSignal): Promise<S
 		signal,
 	});
 	if (!res.ok) throw new Error(`DuckDuckGo ${res.status}`);
-	const html = await res.text();
+	const html = await readCapped(res, 4 * 1024 * 1024);
 	if (duckBlocked(res, html)) throw new Error("DuckDuckGo blocked the request (bot check)");
 	const out: SearchResult[] = [];
 	const block = /<div class="result results_links[\s\S]*?(?=<div class="result results_links|<\/div>\s*<\/div>\s*<div id="links_wrapper"|$)/g;
@@ -274,7 +277,7 @@ async function duckLiteSearch(q: string, n: number, signal?: AbortSignal): Promi
 		signal,
 	});
 	if (!res.ok) throw new Error(`DuckDuckGo Lite ${res.status}`);
-	const html = await res.text();
+	const html = await readCapped(res, 4 * 1024 * 1024);
 	if (duckBlocked(res, html)) throw new Error("DuckDuckGo Lite blocked the request (bot check)");
 	const links = [...html.matchAll(/<a[^>]*href="([^"]+)"[^>]*class=['"]result-link['"][^>]*>([\s\S]*?)<\/a>/g)];
 	const snippets = [...html.matchAll(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/g)];
@@ -297,7 +300,7 @@ async function braveHtmlSearch(q: string, n: number, signal?: AbortSignal): Prom
 		signal,
 	});
 	if (!res.ok) throw new Error(`Brave ${res.status}`);
-	const html = await res.text();
+	const html = await readCapped(res, 4 * 1024 * 1024);
 	const out: SearchResult[] = [];
 	for (const block of html.split('data-type="web"').slice(1)) {
 		const url = block.match(/<a[^>]*href="(https?:\/\/[^"]+)"/)?.[1];
@@ -384,7 +387,7 @@ async function routerRequest(path: string, key: string, body: unknown, signal?: 
 		body: JSON.stringify(body),
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
-	const raw = await res.text().catch(() => "");
+	const raw = await readCapped(res, 8 * 1024 * 1024).catch(() => "");
 	if (!res.ok) {
 		let message = raw.slice(0, 200);
 		try {
@@ -527,11 +530,17 @@ export async function webSearch(q: string, n: number, keys: SearchKeys, signal?:
 	if (keys.tinyfishSearch && keys.tinyfish.length) attempts.push(["tinyfish", () => withKeys("TinyFish", keys.tinyfish, (k) => tinyfishSearch(q, n, k, signal))]);
 	if (keys.braveSearch && keys.brave.length) attempts.push(["brave", () => withKeys("Brave", keys.brave, (k) => braveSearch(q, n, k, signal))]);
 	if (keys.tavilySearch && keys.tavily.length) attempts.push(["tavily", () => withKeys("Tavily", keys.tavily, (k) => tavilySearch(q, n, k, signal))]);
-	attempts.push(
-		["duckduckgo", () => duckSearch(q, n, signal)],
-		["duckduckgo-lite", () => duckLiteSearch(q, n, signal)],
-		["brave", () => braveHtmlSearch(q, n, signal)],
-	);
+	// Keyless scrapers are only a fallback when the user configured no search backend at all: a query must not be
+	// handed to DuckDuckGo/Brave behind their back while a chosen provider exists (NET-14). Keyed backends that were
+	// switched on are the user's own choice, so the chain may fail over among those.
+	const configured = attempts.length > 0;
+	if (!configured) {
+		attempts.push(
+			["duckduckgo", () => duckSearch(q, n, signal)],
+			["duckduckgo-lite", () => duckLiteSearch(q, n, signal)],
+			["brave", () => braveHtmlSearch(q, n, signal)],
+		);
+	}
 	const errors: string[] = [];
 	for (const [name, attempt] of attempts) {
 		try {
@@ -543,16 +552,21 @@ export async function webSearch(q: string, n: number, keys: SearchKeys, signal?:
 	}
 	// Every backend failing is not about the query: say so, or the model keeps trying new wordings.
 	throw new Error(
-		`Search failed (${errors.join("; ")}). Web search is unavailable right now; do not retry with other queries. Continue without it and tell the user.`,
+		`Search failed (${errors.join("; ")}). Web search is unavailable right now; do not retry with other queries. Continue without it and tell the user.` +
+			(configured ? " The keyless DuckDuckGo/Brave fallback is off while a search provider is configured." : ""),
 	);
 }
 
 // ---------------------------------------------------------------------------
 // Fetch
 
-/** Reads at most `budget` bytes of a response body, so a huge page cannot OOM the host. */
-async function readCapped(res: Response, budget: number): Promise<string> {
-	if (!res.body) return "";
+/** Reads at most `budget` bytes of a response body, so a huge answer cannot OOM the host. */
+export async function readBytesCapped(res: Response, budget: number): Promise<Uint8Array> {
+	if (!res.body) {
+		// A real empty answer has no stream; a stand-in (tests) may only have text(). Neither can grow here.
+		const bytes = new TextEncoder().encode(await res.text().catch(() => ""));
+		return bytes.length > budget ? bytes.subarray(0, budget) : bytes;
+	}
 	const reader = res.body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
@@ -580,7 +594,12 @@ async function readCapped(res: Response, budget: number): Promise<string> {
 		out.set(c, off);
 		off += c.length;
 	}
-	return new TextDecoder().decode(out);
+	return out;
+}
+
+/** [readBytesCapped] as text. Every API answer the host reads goes through this or its byte form (NET-11). */
+export async function readCapped(res: Response, budget: number): Promise<string> {
+	return new TextDecoder().decode(await readBytesCapped(res, budget));
 }
 
 /**
@@ -628,72 +647,221 @@ export function isPrivateAddress(ip: string): boolean {
 	return false;
 }
 
-type Resolve = (host: string) => Promise<string[]>;
+export type Resolve = (host: string) => Promise<string[]>;
 
-/** Every address [host] resolves to, through the same lookup the connection will use (the DoH one when it is on). */
+/**
+ * Every address [host] resolves to, through the same lookup the connection will use. `dns.lookup` is read at call
+ * time on purpose: the DoH setup (dns.ts) replaces `dns.lookup` after this module loads, so a named import would keep
+ * answering from system DNS while the connection used DoH (or the other way around).
+ */
 const resolveAll: Resolve = (host) =>
 	new Promise((ok, fail) =>
-		dnsLookup(host, { all: true }, (err, addresses) => (err ? fail(err) : ok((addresses as { address: string }[]).map((a) => a.address)))),
+		dns.lookup(host, { all: true }, (err, addresses) => (err ? fail(err) : ok((addresses as { address: string }[]).map((a) => a.address)))),
 	);
 
 /** Throws unless [url] is a public web address: its host (an address, or every address its name resolves to) must not be private. */
-export async function assertPublicUrl(url: URL, resolve: Resolve = resolveAll): Promise<void> {
+export async function assertPublicUrl(url: URL, resolve: Resolve = resolveAll): Promise<string[]> {
 	if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error(`web_fetch only fetches http and https addresses, not ${url.protocol}`);
 	const host = url.hostname.replace(/^\[|\]$/g, "");
 	const refuse = () =>
 		new Error(`web_fetch only reaches public web addresses, and ${host} is a private or local one. For something on this machine, use a shell command such as curl.`);
 	if (isIP(host)) {
 		if (isPrivateAddress(host)) throw refuse();
-		return;
+		return [host];
 	}
-	if (host === "localhost" || host.endsWith(".localhost")) throw refuse();
+	if (isLoopbackHost(host)) throw refuse();
 	const addresses = await resolve(host);
 	// Any private answer refuses it: a name that is public for one lookup and private for the next is the attack.
-	if (addresses.some(isPrivateAddress)) throw refuse();
+	if (addresses.length === 0 || addresses.some(isPrivateAddress)) throw refuse();
+	return addresses;
 }
+
+// ---------------------------------------------------------------------------
+// URL secrets (DLP)
+
+/** Query parameters that name a credential rather than a filter. */
+const SECRET_PARAM =
+	/^(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|api[_-]?key|apikey|key|secret|client[_-]?secret|password|passwd|pwd|auth|authorization|signature|sig)$/i;
+
+/** Path segments that name a credential; a random-looking segment right after one is treated as a token. */
+const SECRET_PATH = /^(?:access[_-]?token|token|key|apikey|secret|password|auth|authorize|signin|login|invite|verify|confirm|session|reset)$/i;
+
+/** Whether [value] is long and random-looking enough to be a credential, not a word or a slug. */
+function looksLikeSecret(value: string): boolean {
+	const v = value.trim();
+	if (/^[0-9a-f]{32,}$/i.test(v)) return true; // hex token, md5/sha-sized
+	if (v.length < 32) return false;
+	if (!/^[A-Za-z0-9+/_=-]+$/.test(v)) return false;
+	// Base64/base64url: long, and mixing cases and digits. Ordinary paths and words do not.
+	return /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9]/.test(v);
+}
+
+/**
+ * Throws when [url] visibly carries a credential. This is a heuristic, not a scanner: a query parameter named
+ * token/key/secret/password with a long random value, any long hex/base64 query value, or a token right after a
+ * path word such as /reset/ or /token/. Plain page addresses, including commit hashes and image names, pass.
+ */
+export function assertNoSecretInUrl(url: URL): void {
+	const refuse = (where: string) =>
+		new Error(
+			`This URL was not sent because it looks like it contains a credential (${where}). ` +
+				"Remove the token, key, password or signature from the URL and use a plain page address.",
+		);
+	for (const [name, value] of url.searchParams) {
+		if (SECRET_PARAM.test(name) && value.trim().length >= 8 && (looksLikeSecret(value) || value.trim().length >= 16)) throw refuse(`the ${name} parameter`);
+		if (looksLikeSecret(value)) throw refuse(`the ${name} parameter`);
+	}
+	// Only a random segment that follows a credential-ish word. A bare 40-hex commit path is an ordinary URL.
+	const segments = url.pathname.split("/").filter(Boolean);
+	for (let i = 1; i < segments.length; i++) {
+		if (SECRET_PATH.test(segments[i - 1]) && looksLikeSecret(segments[i])) throw refuse("the path");
+	}
+}
+
+/** A `dns.lookup`-shaped function that only returns the addresses already validated for this connection. */
+export function pinnedLookup(addresses: string[]) {
+	return (hostname: string, options: any, callback: any) => {
+		const opts = typeof options === "number" ? { family: options } : (options ?? {});
+		const matching = opts.family ? addresses.filter((a) => isIP(a) === opts.family) : addresses;
+		const use = (matching.length ? matching : addresses).map((address) => ({ address, family: isIP(address) as 4 | 6 }));
+		if (use.length === 0) {
+			callback(new Error(`no validated address for ${hostname}`));
+			return;
+		}
+		if (opts.all) callback(null, use);
+		else callback(null, use[0].address, use[0].family);
+	};
+}
+
+/** An undici dispatcher whose connection goes to the validated IP, while Host and TLS SNI stay the real hostname. */
+function createPinnedAgent(addresses: string[]) {
+	return new Agent({ connect: { lookup: pinnedLookup(addresses) } });
+}
+
+type DispatcherFactory = (addresses: string[]) => Agent;
 
 const MAX_REDIRECTS = 10;
 
-export async function webFetch(url: string, signal?: AbortSignal, deps: { fetch?: typeof fetch; resolve?: Resolve } = {}) {
-	if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-	const doFetch = deps.fetch ?? fetch;
-	// The caller may never abort, so cap the wait at 60s (combined with the
-	// caller's signal) and the body at 5 MB: the tool pages the text
-	// afterwards anyway (max 60k chars per call), so nothing is lost.
+/**
+ * Fetches a public https URL with the same fence as web_fetch: every hop's DNS answer is checked and the connection is
+ * pinned to the addresses that were checked (no DNS rebinding, no redirect to a private address or plain http), and a
+ * URL that visibly carries a credential is refused before anything is sent. The body is read through [onResponse]
+ * before the agents are closed.
+ */
+export async function fetchPublic(
+	url: string,
+	opts: {
+		onResponse: (res: Response, finalUrl: URL) => Promise<void>;
+		signal?: AbortSignal;
+		timeoutMs?: number;
+		headers?: Record<string, string>;
+		/** Check every hop's URL for a visible credential (web_fetch's DLP rule). Default: on. */
+		checkSecret?: boolean;
+		/** Allow plain http when the host is loopback (a skill served from this phone). Default: off. */
+		allowHttpLoopback?: boolean;
+		deps?: { fetch?: typeof fetch; resolve?: Resolve; dispatcher?: DispatcherFactory };
+	},
+): Promise<void> {
+	const doFetch = opts.deps?.fetch ?? (undiciFetch as unknown as typeof fetch);
+	const makeDispatcher = opts.deps?.dispatcher ?? createPinnedAgent;
+	const checkSecret = opts.checkSecret !== false;
 	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(new Error("web_fetch timed out after 60 seconds")), 60_000);
-	const onCallerAbort = () => ctrl.abort(signal?.reason);
-	if (signal) {
-		if (signal.aborted) ctrl.abort(signal.reason);
-		else signal.addEventListener("abort", onCallerAbort, { once: true });
+	const timeoutMs = opts.timeoutMs ?? 60_000;
+	const timer = setTimeout(() => ctrl.abort(new Error(`request timed out after ${timeoutMs} ms`)), timeoutMs);
+	const onCallerAbort = () => ctrl.abort(opts.signal?.reason);
+	if (opts.signal) {
+		if (opts.signal.aborted) ctrl.abort(opts.signal.reason);
+		else opts.signal.addEventListener("abort", onCallerAbort, { once: true });
 	}
-	let res: Response;
-	let raw: string;
+	const agents: Agent[] = [];
 	try {
 		// Redirects are followed here, one hop at a time, so that every address is looked at before it is fetched: an
 		// attacker's page that answers 302 to http://169.254.169.254/ would otherwise be followed inside fetch.
 		let target = new URL(url);
 		for (let hop = 0; ; hop++) {
-			await assertPublicUrl(target, deps.resolve);
-			res = await doFetch(target.href, {
-				headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5" },
+			if (checkSecret) assertNoSecretInUrl(target);
+			const loopback = opts.allowHttpLoopback === true && (target.protocol === "http:" || target.protocol === "https:") && isLoopbackHost(target.hostname);
+			let dispatcher: Agent | undefined;
+			if (!loopback) {
+				// Resolve once, check every answer, then pin the connection to those addresses: a name that answers
+				// publicly here and privately at connect time (DNS rebinding) must not get a second, unchecked lookup.
+				const addresses = await assertPublicUrl(target, opts.deps?.resolve);
+				// Plain http to a public host is read and forwarded by anything on the way, so it is not fetched (NET-13).
+				if (target.protocol === "http:") {
+					throw new Error(`only https addresses are fetched; ${target.hostname} over plain http could be read or changed on the way. Use https.`);
+				}
+				dispatcher = makeDispatcher(addresses);
+				agents.push(dispatcher);
+			}
+			const res = (await doFetch(target.href, {
+				headers: opts.headers ?? { "User-Agent": UA },
 				redirect: "manual",
 				signal: ctrl.signal,
-			});
-			const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-			if (!location) break;
-			if (hop >= MAX_REDIRECTS) throw new Error(`web_fetch stopped after ${MAX_REDIRECTS} redirects`);
-			await res.body?.cancel().catch(() => {});
+				...(dispatcher ? { dispatcher } : {}),
+			} as RequestInit)) as unknown as Response;
+			let location: string | null;
+			try {
+				location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+				if (!location) {
+					await opts.onResponse(res, target);
+					return;
+				}
+				if (hop >= MAX_REDIRECTS) throw new Error(`stopped after ${MAX_REDIRECTS} redirects`);
+			} finally {
+				// On a redirect, an error in onResponse, or the redirect limit, leave no unread body behind: an agent
+				// holding an unconsumed stream never finishes its graceful close().
+				if (!res.bodyUsed) await res.body?.cancel().catch(() => {});
+			}
 			target = new URL(location, target);
 		}
-		const type = res.headers.get("content-type") ?? "";
-		raw = await readCapped(res, 5_000_000);
-		// `res.url` is empty for a response built by hand; the page's own address is the last hop.
-		return finishFetch(res, type, raw, target.href);
 	} finally {
 		clearTimeout(timer);
-		signal?.removeEventListener("abort", onCallerAbort);
+		opts.signal?.removeEventListener("abort", onCallerAbort);
+		// Agents hold sockets; close them only after the body above has been read. A graceful close can wait for a
+		// stream that is not drained (for example after an abort), so bound it and force the rest.
+		await Promise.allSettled(
+			agents.map(async (a) => {
+				await new Promise<void>((resolve) => {
+					const t = setTimeout(resolve, 1000);
+					a.close().then(
+						() => {
+							clearTimeout(t);
+							resolve();
+						},
+						() => {
+							clearTimeout(t);
+							resolve();
+						},
+					);
+				});
+				await a.destroy?.().catch(() => {});
+			}),
+		);
 	}
+}
+
+export async function webFetch(
+	url: string,
+	signal?: AbortSignal,
+	deps: { fetch?: typeof fetch; resolve?: Resolve; dispatcher?: DispatcherFactory } = {},
+) {
+	if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+	let page: { url: string; status: number; contentType: string; title: string; text: string } | undefined;
+	// The caller may never abort, so cap the wait at 60s (combined with the caller's signal) and the body at 5 MB: the
+	// tool pages the text afterwards anyway (max 60k chars per call), so nothing is lost.
+	await fetchPublic(url, {
+		signal,
+		timeoutMs: 60_000,
+		headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5" },
+		deps,
+		onResponse: async (res, finalUrl) => {
+			const type = res.headers.get("content-type") ?? "";
+			const raw = await readCapped(res, 5_000_000);
+			// `res.url` is empty for a response built by hand; the page's own address is the last hop.
+			page = finishFetch(res, type, raw, finalUrl.href);
+		},
+	});
+	return page!;
 }
 
 function finishFetch(res: Response, type: string, raw: string, finalUrl: string) {
@@ -991,7 +1159,7 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				const body = results
 					.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ""}`)
 					.join("\n\n");
-				return text(`Results for "${params.query}" (${engine}):\n\n${body}`);
+				return text(`Results for "${params.query}" (${engine}):\n\n${untrusted("web_search", body)}`);
 			},
 		},
 		{
@@ -1009,10 +1177,18 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				const k = keys();
 				let page: { url: string; status?: number; title: string; text: string } | null = null;
 				let note = "";
+				const normalized = /^https?:\/\//i.test(params.url) ? params.url : `https://${params.url}`;
+				// Checked before Search1API sees the URL: the crawler runs on the provider's servers, so an internal
+				// address (or a URL carrying a token) must not leave this machine at all.
+				assertNoSecretInUrl(new URL(normalized));
+				// The crawler only takes https too (NET-13); plain http to a public host would be read on the way.
+				if (new URL(normalized).protocol === "http:") {
+					throw new Error(`web_fetch only fetches https addresses; ${new URL(normalized).hostname} over plain http could be read or changed on the way. Use https.`);
+				}
+				await assertPublicUrl(new URL(normalized));
 				if (k.s1Crawl && k.s1.length) {
 					try {
-						const url = /^https?:\/\//i.test(params.url) ? params.url : `https://${params.url}`;
-						page = { ...(await s1Crawl(url, k.s1, signal)), status: 200 };
+						page = { ...(await s1Crawl(normalized, k.s1, signal)), status: 200 };
 					} catch (e) {
 						if (signal?.aborted) throw e;
 						note = `\n(Search1API crawl failed: ${(e as Error).message}; fetched directly instead)`;
@@ -1030,7 +1206,10 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				]
 					.filter(Boolean)
 					.join("\n");
-				return text(`${head}\n\n${chunk}`);
+				// The chunk is already cut to [max] (and the header names the next offset from it), so the frame must not cut
+				// it again: with its default cap, maxChars above that cap silently lost the text between the two.
+				const body = `${head}\n\n${chunk}`;
+				return text(untrusted(`web_fetch:${page.url}`, body, body.length));
 			},
 		},
 		{
@@ -1055,6 +1234,12 @@ export function webTools(keys: () => SearchKeys, cwd: () => string, opts: { chat
 				if (!k.s1.length) throw new Error("No Search1API key. Add one in Settings > Web & DNS.");
 				if (!k.s1Screenshot) throw new Error("Screenshots are turned off in Settings > Web & DNS.");
 				const url = /^https?:\/\//i.test(params.url) ? params.url : `https://${params.url}`;
+				// Same check as web_fetch: the renderer is a third party, so internal URLs, plain http and tokens stay here.
+				assertNoSecretInUrl(new URL(url));
+				if (new URL(url).protocol === "http:") {
+					throw new Error(`web_screenshot only takes https addresses; ${new URL(url).hostname} over plain http could be read or changed on the way. Use https.`);
+				}
+				await assertPublicUrl(new URL(url));
 				const shot = await s1Screenshot(
 					url,
 					{

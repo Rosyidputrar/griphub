@@ -6,6 +6,8 @@
  * server are not secret from whoever guesses them, so nothing about the project or the conversation goes in them.
  */
 
+import { isLoopbackHost } from "./netutil.js";
+
 export interface NotifyConfig {
 	url: string;
 	topic: string;
@@ -35,7 +37,11 @@ export function checkConfig(c: Partial<NotifyConfig> | null | undefined): string
 	if (!c?.url || !c.topic) return "A server address and a topic are both needed.";
 	try {
 		const u = new URL(c.url);
-		if (u.protocol !== "https:" && u.protocol !== "http:") return "The server address must start with https:// or http://.";
+		// A push carries the title and the topic name; plain http to another machine lets anyone on the way read them
+		// (NET-04). Only a server on this phone may use http.
+		if (u.protocol !== "https:" && !(u.protocol === "http:" && isLoopbackHost(u.hostname))) {
+			return "The server address must start with https:// (http:// only for a server on this phone).";
+		}
 	} catch {
 		return "The server address is not a valid URL.";
 	}

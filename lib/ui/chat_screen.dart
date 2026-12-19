@@ -12,6 +12,7 @@ import '../agent/models.dart';
 import '../agent/panel.dart';
 import '../agent/pricing.dart';
 import '../agent/features.dart';
+import '../agent/sent_attachments.dart';
 import 'companion_screen.dart' show isCompanionStep;
 import 'i18n.dart';
 import 'chat_extras.dart';
@@ -83,8 +84,15 @@ class _ChatScreenState extends State<ChatScreen> {
   /// auto-follow must not fight them.
   bool dragging = false;
   int lastCount = 0;
+
+  /// Footers of finished turns, kept per transcript version: a streaming frame must not rescan and copy every turn's
+  /// final answer (PERF-05).
+  final _footerCache = TurnFooterCache();
   final attachments = <Attachment>[];
   List<SlashCommand>? slash;
+
+  /// Projects whose `.attachments` folder was already made and kept out of git this run: one round trip each.
+  final _attachmentsReady = <String>{};
 
   /// Uncommitted files after the agent's last turn here (the review banner), and whether it was closed.
   int _changedFiles = 0;
@@ -292,6 +300,23 @@ class _ChatScreenState extends State<ChatScreen> {
   ({int start, String query})? get _mention =>
       agent.isChat || !input.selection.isCollapsed ? null : mentionAt(input.text, input.selection.baseOffset);
 
+  /// The error last shown for the @ list or slash commands, so a failing host does not fill the screen with the same
+  /// snackbar on every keystroke.
+  String? _suggestError;
+
+  /// Says why the @ list or the / list could not be filled, unless there is nothing to look in yet: a chat with no
+  /// session (a new chat without a project) has no files to list, and that normal state must not interrupt typing.
+  void _showSuggestError(Object error) {
+    if (!mounted || agent.sessionId == null) return;
+    final message = friendlyError(error);
+    final lower = message.toLowerCase();
+    if (message.isEmpty || lower.contains('no chat') || lower.contains('no session') || _suggestError == message) return;
+    _suggestError = message;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   /// Asks the host for files matching the @ being typed, a moment after the typing stops; an answer for an older query
   /// is dropped. No @ at the cursor (or no project): no list.
   void _findMention() {
@@ -310,8 +335,10 @@ class _ChatScreenState extends State<ChatScreen> {
       List<String> files;
       try {
         files = await agent.features.findFiles(m.query);
-      } catch (_) {
+        _suggestError = null;
+      } catch (e) {
         files = const [];
+        _showSuggestError(e);
       }
       if (mounted && ask == _mentionAsk && mentionQuery == m.query) setState(() => mentionFiles = files);
     });
@@ -329,8 +356,11 @@ class _ChatScreenState extends State<ChatScreen> {
     slash = const [];
     try {
       final list = await agent.features.slashCommands();
+      _suggestError = null;
       if (mounted) setState(() => slash = list);
-    } catch (_) {}
+    } catch (e) {
+      _showSuggestError(e);
+    }
   }
 
   /// A message is on its way to the host: Send shows a spinner and a second tap does nothing, so the same text is
@@ -344,6 +374,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text(tr('Read the picture with a vision model?')),
         content: Text(
           [
@@ -397,6 +428,15 @@ class _ChatScreenState extends State<ChatScreen> {
     } else {
       // Files go to the server first when the agent is there; that can take a while, and it can fail (the message
       // and its files then stay where they are, to try again).
+      if (_attachmentsReady.add(agent.cwd)) {
+        // Once per project: the copies must not show as project changes. Best-effort; the send still works.
+        try {
+          await agent.features.prepareAttachments();
+        } catch (_) {
+          _attachmentsReady.remove(agent.cwd);
+        }
+      }
+      if (!mounted) return;
       final prompt = await runTransfer(
         context,
         connection: widget.agent.client.connection,
@@ -413,6 +453,11 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
       if (prompt == null) return;
+      if (mounted && prompt.notices.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(prompt.notices.join('\n')), duration: const Duration(seconds: 6)),
+        );
+      }
       // The controller queues the files before the call (the host may echo the
       // message before it returns) and drops them on refusal or cancel.
       ok = await agent.sendWith(prompt.text, images: prompt.images, attachments: prompt.files);
@@ -544,6 +589,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _attach() async {
     final picked = await pickAttachments(context, client: agent.client, onScan: _scan);
+    if (!mounted) return;
     if (picked.isNotEmpty) {
       setState(() => attachments.addAll(picked));
       _saveFiles();
@@ -554,6 +600,9 @@ class _ChatScreenState extends State<ChatScreen> {
   /// scan_document); the text goes into the composer as context. The photo is deleted once read.
   Future<void> _scan(String path) async {
     final file = File(path);
+    // Only a photo that was actually read is deleted: a cancelled consent, a failed reading, or a dialog dismissed
+    // leaves the camera's file for another try.
+    var read = false;
     try {
       final result = await runWithProgress(context, tr('Reading the document…'), () async {
         try {
@@ -563,13 +612,15 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }).then((r) async {
         if (r == null) return null;
-        final (read, ask) = r;
-        if (ask == null || !mounted) return read;
+        final (answer, ask) = r;
+        if (ask == null || !mounted) return answer;
         // "Ask first": the paid reading waits for a yes, outside the progress dialog.
         if (!await _confirmVisionReading(ask) || !mounted) return null;
         return runWithProgress(context, tr('Reading the document…'), () => agent.scanDocument(file, consent: true));
       });
-      if (!mounted || result == null) return;
+      if (result == null) return;
+      read = true;
+      if (!mounted) return;
       final before = input.text.trim();
       final block = '${tr('Text of the scanned document:')}\n---\n${result.text.trim()}\n---\n\n';
       _prefill(before.isEmpty ? block : '$before\n\n$block');
@@ -586,15 +637,18 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
     } finally {
-      try {
-        if (file.existsSync()) file.deleteSync();
-      } catch (_) {}
+      if (read) {
+        try {
+          if (file.existsSync()) file.deleteSync();
+        } catch (_) {}
+      }
     }
   }
 
   Future<void> _voice() async {
     try {
       final heard = await agent.client.listen();
+      if (!mounted) return;
       if (heard == null || heard.trim().isEmpty) return;
       final current = input.text.trim();
       input.text = current.isEmpty ? heard : '$current $heard';
@@ -605,10 +659,37 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _prefill(String text) {
+  void _prefill(String text, {List<SentAttachment>? files}) {
     input.text = text;
     input.selection = TextSelection.collapsed(offset: text.length);
+    // An edited or forked message keeps the pictures/files it was sent with: the copies are still on disk. An empty
+    // list still replaces whatever the composer held before, so attachments from another message cannot be sent along.
+    if (files != null) {
+      attachments
+        ..clear()
+        ..addAll([for (final f in files) Attachment(f.path, f.name, mime: f.mime)]);
+      _saveFiles();
+    }
     focus.requestFocus();
+  }
+
+  /// The attachment paths the composer can read: the copies are on this phone for a phone agent, but on the server for
+  /// a server agent. Download those once to the phone cache so sending them again uploads them like any attachment.
+  /// Returns the attachments kept, and how many could not be fetched (gone on the server, or offline).
+  Future<({List<SentAttachment> files, int lost})> _localAttachments(List<SentAttachment> files) async {
+    if (files.isEmpty || agent.fs.isLocal) return (files: files, lost: 0);
+    final out = <SentAttachment>[];
+    var lost = 0;
+    for (final f in files) {
+      try {
+        final local = await agent.fs.toPhoneFile(f.path);
+        out.add((path: local, name: f.name, mime: f.mime, size: f.size));
+      } catch (_) {
+        // Gone on the server: leave it out rather than put a path the phone cannot read in the composer.
+        lost++;
+      }
+    }
+    return (files: out, lost: lost);
   }
 
   /// Long-press on one of your messages: edit & resend, fork, copy.
@@ -659,11 +740,23 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     setState(() => _rewinding = (entry: entry, label: tr(how == 'edit' ? 'Rewinding…' : 'Forking…')));
     try {
-      final points = await agent.features.forkPoints();
-      if (userIndex >= points.length) throw tr('This message cannot be edited');
-      final entryId = points[userIndex].entryId;
+      // The message names its own session entry; an ordinal over the transcript only stands in for an older host.
+      var entryId = entry.entryId ?? '';
+      if (entryId.isEmpty) {
+        final points = await agent.features.forkPoints();
+        if (userIndex >= points.length) throw tr('This message cannot be edited');
+        entryId = points[userIndex].entryId;
+      }
       final text = how == 'edit' ? await agent.editMessage(entryId) : await agent.forkAt(entryId);
-      _prefill(text.isEmpty ? entry.text : text);
+      final shown = text.isEmpty ? entry.text : text;
+      final local = await _localAttachments(entry.attachments);
+      if (!mounted) return;
+      _prefill(stripAttachedNote(shown), files: local.files);
+      if (local.lost > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('{n} attachments could not be loaded').replaceAll('{n}', '${local.lost}'))),
+        );
+      }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
     } finally {
@@ -986,7 +1079,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _transcript() {
     final entries = agent.entries;
     final placed = placeSubagents(agent);
-    final footers = turnFooters(entries, busy: agent.busy);
+    final footers = _footerCache.of(entries, busy: agent.busy, version: agent.transcriptVersion);
     // Turns whose model the smart router picked, by the user turn they answer, with the model it picked.
     final routed = {
       for (final d in agent.routingLog)

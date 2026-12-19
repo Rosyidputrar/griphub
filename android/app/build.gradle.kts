@@ -6,12 +6,14 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Release signing comes from android/key.properties (not in git). Without it, release builds fall back to the
-// debug key so contributors can still build.
+// Release signing comes from android/key.properties (not in git). A release build without it fails
+// instead of silently using the debug key; contributors opt in to a debug-signed APK with
+// -PallowDebugSigning=true (pull request builds pass it).
 val keyProperties = Properties().apply {
     val file = rootProject.file("key.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
+val allowDebugSigning = project.hasProperty("allowDebugSigning")
 
 android {
     namespace = "id.griphub.agent"
@@ -71,8 +73,31 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // R8: shrink code and resources for the release APK. The rules in
+            // proguard-rules.pro keep the manifest components, plugin registration and
+            // the other reflective entry points alive; no global -dontobfuscate.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (keyProperties.isNotEmpty()) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (allowDebugSigning) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
+    }
+}
+
+// Fail closed only when a release task is actually requested: debug builds and IDE syncs are unaffected.
+gradle.taskGraph.whenReady {
+    if (keyProperties.isEmpty() && !allowDebugSigning && allTasks.any { it.name.contains("Release") }) {
+        throw GradleException(
+            "android/key.properties is missing: a release build needs the release signing key. " +
+                "Pass -PallowDebugSigning=true only to build a debug-signed APK for local testing.",
+        )
     }
 }
 

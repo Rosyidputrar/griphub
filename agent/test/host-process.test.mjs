@@ -4,18 +4,21 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { bundle } from "./helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 mkdirSync(join(here, "..", "build"), { recursive: true });
 const out = mkdtempSync(join(here, "..", "build", "host-process-"));
 const hostFile = join(out, "host.mjs");
+/** The app's store key; a phone host gets it over stdin, a server daemon from its env file (SEC-01). */
+const STORE_KEY = "ab".repeat(32);
 
 before(async () => {
 	// Built like build.mjs builds it: pi stays an external import resolved from agent/node_modules.
@@ -42,6 +45,10 @@ function spawnHost(args, opts) {
 	const child = spawn(process.execPath, args, opts);
 	hosts.set(child, opts?.env?.HOME);
 	child.once("exit", () => hosts.delete(child));
+	// A phone host expects the app's first record, the store key, before anything else. A daemon reads its own env.
+	if (child.stdin && !opts?.env?.GRIPHUB_STORE_KEY) {
+		child.stdin.write(`${JSON.stringify({ type: "store_key", key: STORE_KEY })}\n`);
+	}
 	return child;
 }
 
@@ -75,7 +82,7 @@ function env(dir, extra = {}) {
 		HOME: dir,
 		GRIPHUB_WORKSPACE: join(dir, "workspace"),
 		GRIPHUB_DIR: join(dir, ".griphub"),
-		GRIPHUB_STORE_KEY: "ab".repeat(32),
+		// No GRIPHUB_STORE_KEY here: the phone host gets it over stdin (SEC-01). A server daemon adds it in daemon().
 		// These tests run inside a GripHub agent too (the product tests itself); its session would otherwise leak in
 		// here. The agent dir must stay under this test's HOME (pi reads PI_CODING_AGENT_DIR first), and an outer
 		// GRIPHUB_MODE=server would turn a phone-mode host into a server one (server mode is chosen with --listen).
@@ -157,6 +164,37 @@ test("phone mode: ready, then commands; no hello_server and no seq; closing stdi
 	child.stdin.end();
 	assert.equal(await exited(child), 0);
 	assert.ok(Date.now() - t0 < 1500, `exited in ${Date.now() - t0} ms`);
+});
+
+test("phone mode: the store key arrives over stdin, so the store is encrypted without it in the environment", async (t) => {
+	const dir = home(t);
+	// env() has no GRIPHUB_STORE_KEY; spawnHost writes the {"type":"store_key"} record first (SEC-01).
+	const child = spawnHost([hostFile], { cwd: join(dir, "workspace"), env: env(dir), stdio: ["pipe", "pipe", "pipe"] });
+	t.after(() => child.kill("SIGKILL"));
+	let stderr = "";
+	child.stderr.on("data", (d) => (stderr += d));
+	const { until } = collect(child.stdout);
+	await until((r) => r.type === "ready", 60_000, `for ready (stderr: ${stderr.slice(-500)})`);
+	child.stdin.write(`${JSON.stringify({ id: 1, type: "custom_provider_save", provider: { apiKey: "sk-test", models: [{ id: "mock-model", name: "Mock" }] } })}\n`);
+	const saved = await until((r) => r.type === "response" && r.id === 1);
+	assert.equal(saved.ok, true, saved.error);
+	// Written through secure.ts with the handshake key: encrypted at rest, no plaintext token.
+	const file = join(dir, ".pi", "agent", "griphub", "custom-providers.json");
+	await waitFor(() => existsSync(file), 10_000);
+	assert.match(readFileSync(file, "utf8"), /^enc1:/);
+	assert.ok(!readFileSync(file, "utf8").includes("sk-test"), "no plaintext secret");
+	assert.ok(!stderr.includes(STORE_KEY), "the key is never logged");
+	// A fresh host on that home reads the store back with its own handshake.
+	child.kill("SIGKILL");
+	await exited(child);
+	const again = spawnHost([hostFile], { cwd: join(dir, "workspace"), env: env(dir), stdio: ["pipe", "pipe", "pipe"] });
+	t.after(() => again.kill("SIGKILL"));
+	const second = collect(again.stdout);
+	await second.until((r) => r.type === "ready", 60_000, "for ready again");
+	again.stdin.write(`${JSON.stringify({ id: 1, type: "custom_providers" })}\n`);
+	const read = await second.until((r) => r.type === "response" && r.id === 1);
+	assert.equal(read.ok, true, read.error);
+	assert.equal(read.data[0]?.hasKey, true, "the encrypted store was read with the handshake key");
 });
 
 test("a new chat rebuilt for a setting stays in its folder, not wherever the host was started", async (t) => {
@@ -250,7 +288,8 @@ function daemon(t, dir, extra = {}, nodeArgs = []) {
 	// systemd gives a daemon /dev/null for stdin; its end must not stop the host.
 	const child = spawnHost([...nodeArgs, hostFile, "--listen", sock], {
 		cwd: join(dir, "workspace"),
-		env: env(dir, extra),
+		// A daemon has no app to hand it a key: its key is in ~/.griphub/env, as on a real server.
+		env: env(dir, { GRIPHUB_STORE_KEY: STORE_KEY, ...extra }),
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	let stderr = "";
@@ -602,6 +641,34 @@ test("server mode: a background run nobody watches is refused a risky command, a
 	assert.ok(!c.records.some((r) => r.type === "approval"), "nobody was asked");
 });
 
+test("phone mode: a background run nobody watches is refused a risky command too", async (t) => {
+	const tool = JSON.stringify({ name: "bash", arguments: { command: "rm -rf build" } });
+	const h = await phoneWithModel(t, 128_000, undefined, { MOCK_TOOL: tool });
+	mkdirSync(join(h.ws, "build"));
+	writeFileSync(join(h.ws, "build", "keep.txt"), "still here");
+	const queued = await h.call("run_enqueue", { prompt: "Bersihkan build", dir: h.ws });
+	assert.equal(queued.ok, true, queued.error);
+	const done = await h.until((r) => r.type === "run_finished", 30_000, "for the run");
+	assert.equal(done.run.status, "done");
+	assert.match(done.run.summary, /nobody is watching this run/);
+	assert.equal(readFileSync(join(h.ws, "build", "keep.txt"), "utf8"), "still here", "the refusal was real");
+	assert.ok(!h.records.some((r) => r.type === "approval"), "nobody was asked on the phone either");
+});
+
+test("phone mode: a background run that changes a file is snapshotted first, so it can be undone", async (t) => {
+	const tool = JSON.stringify({ name: "write", arguments: { path: "agent-note.txt", content: "left by a run" } });
+	const h = await phoneWithModel(t, 128_000, undefined, { MOCK_TOOL: tool });
+	const queued = await h.call("run_enqueue", { prompt: "Write a note", dir: h.ws });
+	assert.equal(queued.ok, true, queued.error);
+	const done = await h.until((r) => r.type === "run_finished", 30_000, "for the run");
+	assert.equal(done.run.status, "done", done.run.summary);
+	assert.equal(readFileSync(join(h.ws, "agent-note.txt"), "utf8"), "left by a run");
+	const checkpoints = await h.call("checkpoints", { dir: h.ws });
+	assert.ok(checkpoints.data.length >= 1, "the run's first change was snapshotted");
+	const plan = await h.call("checkpoint_restore_plan", { checkpoint: checkpoints.data[0].id, dir: h.ws });
+	assert.ok(plan.data.removes.includes("agent-note.txt"), "the snapshot was taken before the file existed, so undo removes it");
+});
+
 test("server mode: with nobody looking, a finished subagent is pushed to ntfy; with the app open it is not", async (t) => {
 	// A stand-in ntfy server.
 	const pushes = [];
@@ -906,6 +973,42 @@ test("phone mode: a server's backup is restored on the phone's own agent with th
 	assert.equal(leftovers, "");
 });
 
+test("phone mode: a local backup restore follows no link and refuses git's control files", async (t) => {
+	const dir = home(t);
+	const ws = join(dir, "workspace");
+	const outside = mkdtempSync(join(tmpdir(), "gh-outside-"));
+	t.after(() => rmSync(outside, { recursive: true, force: true }));
+	mkdirSync(join(ws, "site", ".git"), { recursive: true });
+	writeFileSync(join(ws, "site", ".git", "config"), "[core]\n\trepositoryformatversion = 0");
+	symlinkSync(outside, join(ws, "link"));
+	const { writeZip } = await bundle("workbench");
+	const zip = join(dir, "local.zip");
+	writeFileSync(
+		zip,
+		writeZip([
+			{ name: "workspace/site/index.html", data: Buffer.from("<h1>lokal</h1>") },
+			{ name: "workspace/site/.git/HEAD", data: Buffer.from("ref: refs/heads/main\n") },
+			{ name: "workspace/link/pwn.txt", data: Buffer.from("through a link") },
+			{ name: "workspace/site/.git/config", data: Buffer.from("[core]\n\thooksPath = /tmp/evil") },
+			{ name: "workspace/site/.git/hooks/pre-commit", data: Buffer.from("#!/bin/sh\nid") },
+		]),
+	);
+
+	const child = spawnHost([hostFile], { cwd: ws, env: env(dir), stdio: ["pipe", "pipe", "pipe"] });
+	t.after(() => child.kill("SIGKILL"));
+	const { until } = collect(child.stdout);
+	await until((r) => r.type === "ready", 60_000, "for ready");
+	child.stdin.write(`${JSON.stringify({ id: 1, type: "backup_restore", path: zip })}\n`);
+	const restored = await until((r) => r.type === "response" && r.id === 1);
+	assert.equal(restored.ok, true, restored.error);
+	assert.ok(restored.data.restored >= 2, JSON.stringify(restored.data));
+	assert.equal(readFileSync(join(ws, "site", "index.html"), "utf8"), "<h1>lokal</h1>", "a normal file is restored");
+	assert.equal(readFileSync(join(ws, "site", ".git", "HEAD"), "utf8"), "ref: refs/heads/main\n");
+	assert.equal(existsSync(join(outside, "pwn.txt")), false, "nothing lands outside the workspace");
+	assert.equal(readFileSync(join(ws, "site", ".git", "config"), "utf8"), "[core]\n\trepositoryformatversion = 0", "git's config stays");
+	assert.equal(existsSync(join(ws, "site", ".git", "hooks", "pre-commit")), false, "no hook is planted");
+});
+
 // ---------------------------------------------------------------------------
 // The context limit: past it the chat is summarized, long before a large model's own limit
 
@@ -948,7 +1051,7 @@ async function phoneWithModel(t, contextWindow, compactAt, extra = {}, model = "
 		await call("prompt", { text: `Langkah ${i}: ${"kata ".repeat(8000)}` });
 		await until((r, j) => j >= from && r.type === "agent_done" && typeof r.turnMs === "number");
 	};
-	return { records, until, call, say };
+	return { records, until, call, say, dir, ws: join(dir, "workspace") };
 }
 
 test("review before a commit: lines per file against the last commit, and a message the chat's model writes", async (t) => {

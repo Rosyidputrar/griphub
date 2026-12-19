@@ -188,9 +188,9 @@ class _ChangesScreenState extends State<ChangesScreen> {
           IconButton(tooltip: tr('Refresh'), icon: const Icon(LucideIcons.refreshCw), onPressed: _refresh),
         ],
       ),
-      body: list == null
+      body: ContentWidth(child: list == null
           ? const Center(child: BusySpinner.page())
-          : RefreshIndicator(onRefresh: _refresh, child: list.isEmpty ? _empty(context) : _content(context, list)),
+          : RefreshIndicator(onRefresh: _refresh, child: list.isEmpty ? _empty(context) : _content(context, list))),
     );
   }
 

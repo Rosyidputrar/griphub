@@ -177,6 +177,7 @@ class _FolderPickerState extends State<FolderPicker> with WidgetsBindingObserver
     try {
       final dir = joinPath(path, clean);
       await widget.agent.fs.mkdir(dir);
+      if (!mounted) return;
       _go(dir);
     } catch (e) {
       if (mounted) {
@@ -214,7 +215,7 @@ class _FolderPickerState extends State<FolderPicker> with WidgetsBindingObserver
           const SizedBox(width: 4),
         ],
       ),
-      body: Column(
+      body: ContentWidth(child: Column(
         children: [
           if (!phoneAvailable)
             Padding(
@@ -369,7 +370,7 @@ class _FolderPickerState extends State<FolderPicker> with WidgetsBindingObserver
               ),
             ),
         ],
-      ),
+      )),
     );
   }
 }

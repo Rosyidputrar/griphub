@@ -7,6 +7,23 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWrite } from "./state.js";
+import { frameSkillMarkdown } from "./untrusted.js";
+import { fetchPublic, readBytesCapped, readCapped, type Resolve } from "./web.js";
+import { isLoopbackHost } from "./netutil.js";
+
+/** A URL a skill may be downloaded from: https, or http only on this machine (NET-04). */
+function checkSkillUrl(raw: string): string {
+	let url: URL;
+	try {
+		url = new URL(raw);
+	} catch {
+		throw new Error("That skill address is not a valid URL");
+	}
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
+		throw new Error("Skill addresses must use https (http only for a file on this phone)");
+	}
+	return url.toString();
+}
 
 export interface SkillInfo {
 	name: string;
@@ -23,6 +40,10 @@ interface Origin {
 }
 
 const ORIGIN_FILE = ".griphub.json";
+
+/** Shown before a remote skill is installed: its SKILL.md can tell the agent what to do. */
+const TRUST_WARNING =
+	"Third-party skill: its files come from outside GripHub and can contain instructions for the agent. It is marked as untrusted data; review it before relying on it.";
 
 /** Curated collections searched first and shown when the query is empty. */
 const COLLECTIONS = [
@@ -77,6 +98,7 @@ export class Skills {
 		agentDir: string,
 		private readonly bundled: string,
 		private readonly githubToken: () => string | undefined,
+		private readonly fetchDeps: { fetch?: typeof fetch; resolve?: Resolve } = {},
 	) {
 		this.dir = join(agentDir, "skills");
 		this.seededFile = join(agentDir, "griphub", "seeded-skills.json");
@@ -145,27 +167,38 @@ export class Skills {
 	async install(spec: string, log: (line: string) => void): Promise<SkillInfo[]> {
 		spec = spec.trim();
 		if (!spec) throw new Error("Enter a skill name, GitHub repo or URL");
+		log(TRUST_WARNING);
 		const gh = parseGithub(spec);
 		if (gh) return this.installGithub(gh, log);
-		if (/^https?:\/\//.test(spec)) return [await this.installUrl(spec, log)];
+		if (/^https?:\/\//.test(spec)) return [await this.installUrl(checkSkillUrl(spec), log)];
 		const name = spec.replace(/^(https?:\/\/)?skills\.md\/(skills\/)?/, "").replace(/\/+$/, "");
 		return [await this.installUrl(`https://skills.md/api/v1/skills/${encodeURIComponent(name)}/skill.md`, log, `skills.md/${name}`)];
 	}
 
 	private async installUrl(url: string, log: (line: string) => void, source = url) {
+		url = checkSkillUrl(url);
 		log(`Fetching ${url}`);
-		const res = await fetch(url, {
-			signal: AbortSignal.timeout(30_000),
+		let body = "";
+		// Same fence as web_fetch: a redirect to a private address or plain http is refused, and the DNS answer is
+		// pinned to the connection. Loopback http (a skill served from this phone) is allowed by checkSkillUrl.
+		const loopback = isLoopbackHost(new URL(url).hostname);
+		await fetchPublic(url, {
+			timeoutMs: 30_000,
 			headers: { Accept: "text/markdown, text/plain, */*" },
+			checkSecret: false,
+			allowHttpLoopback: loopback,
+			deps: this.fetchDeps,
+			onResponse: async (res) => {
+				if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+				body = await readCapped(res, 2 * 1024 * 1024);
+			},
 		});
-		if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
-		const body = await res.text();
 		const fm = frontmatter(body);
 		if (!fm.name || !fm.description) throw new Error("That file has no skill frontmatter (name and description)");
 		const dest = join(this.dir, safeName(fm.name));
 		rmSync(dest, { recursive: true, force: true });
 		mkdirSync(dest, { recursive: true });
-		writeFileSync(join(dest, "SKILL.md"), body);
+		writeFileSync(join(dest, "SKILL.md"), frameSkillMarkdown(body, `skill:${source}`));
 		writeOrigin(dest, { source, installedAt: Date.now() });
 		log(`Installed ${fm.name}`);
 		return this.list().find((s) => s.path === dest)!;
@@ -176,8 +209,11 @@ export class Skills {
 		const res = await fetch(`https://api.github.com${path}`, {
 			headers: { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
 		});
-		if (!res.ok) throw new Error(`GitHub ${res.status}: ${((await res.json().catch(() => ({}))) as any).message ?? ""}`);
-		return res.json() as Promise<any>;
+		if (!res.ok) {
+			const body = JSON.parse(await readCapped(res, 256 * 1024).catch(() => "{}")) as any;
+			throw new Error(`GitHub ${res.status}: ${body?.message ?? ""}`);
+		}
+		return JSON.parse(await readCapped(res, 8 * 1024 * 1024)) as any;
 	}
 
 	// -------------------------------------------------------------------------
@@ -272,7 +308,7 @@ export class Skills {
 				signal: AbortSignal.timeout(10_000),
 			});
 			if (!res.ok) return [];
-			const list = (await res.json()) as any[];
+			const list = JSON.parse(await readCapped(res, 4 * 1024 * 1024)) as any[];
 			return list.slice(0, 15).map((s) =>
 				mark({
 					name: s.name,
@@ -358,6 +394,8 @@ export class Skills {
 			const skillMd = await rawGithub(gh, ref, `${prefix}SKILL.md`);
 			const fm = frontmatter(skillMd);
 			const name = safeName(fm.name || dir.split("/").pop() || gh.repo);
+			const source = `skill:github.com/${gh.owner}/${gh.repo}${dir ? `/${dir}` : ""}`;
+			const framed = frameSkillMarkdown(skillMd, source);
 			log(`Installing ${name} (${own.length} files)`);
 			const dest = join(this.dir, name);
 			rmSync(dest, { recursive: true, force: true });
@@ -366,7 +404,7 @@ export class Skills {
 				if (rel.split("/").some((part) => part === ".." || part.startsWith(".git"))) continue;
 				const target = join(dest, rel);
 				mkdirSync(dirname(target), { recursive: true });
-				writeFileSync(target, rel === "SKILL.md" ? skillMd : Buffer.from(await rawGithubBytes(gh, ref, f)));
+				writeFileSync(target, rel === "SKILL.md" ? framed : Buffer.from(await rawGithubBytes(gh, ref, f)));
 			}
 			writeOrigin(dest, { source: `github.com/${gh.owner}/${gh.repo}${dir ? `/${dir}` : ""}`, installedAt: Date.now() });
 			installed.push(this.list().find((s) => s.path === dest)!);
@@ -399,7 +437,7 @@ function parseGithub(spec: string): GithubSpec | null {
 async function rawGithubBytes(gh: GithubSpec, ref: string, path: string) {
 	const res = await fetch(`https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${ref}/${path.split("/").map(encodeURIComponent).join("/")}`);
 	if (!res.ok) throw new Error(`Could not download ${path} (${res.status})`);
-	return res.arrayBuffer();
+	return readBytesCapped(res, 16 * 1024 * 1024);
 }
 
 async function rawGithub(gh: GithubSpec, ref: string, path: string) {

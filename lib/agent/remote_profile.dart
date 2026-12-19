@@ -97,6 +97,17 @@ class SetupCodeError extends FormatException {
   final Msg say;
 }
 
+/// Locks the server's backup key with a key the phone holds in its Keystore (android/.../SecureKey.kt), so a copy of
+/// the app's files cannot open the backups. `remote.json` then holds only the sealed form. Null on a build without a
+/// platform side; the tests use a fake.
+abstract interface class BackupKeyVault {
+  /// The sealed form (random IV + ciphertext), safe to write to disk.
+  Future<String> seal(String key);
+
+  /// The key back from its sealed form; null when it cannot be opened (a Keystore key that no longer exists).
+  Future<String?> open(String sealed);
+}
+
 /// A server agent the user has set up.
 class RemoteProfile {
   const RemoteProfile({
@@ -106,6 +117,7 @@ class RemoteProfile {
     required this.hostKey,
     this.active = false,
     this.backupKey,
+    this.backupKeySealed,
   });
 
   factory RemoteProfile.fromSetupCode(SetupCode c) =>
@@ -117,7 +129,9 @@ class RemoteProfile {
     user: j['user'] as String,
     hostKey: j['hostKey'] as String,
     active: j['active'] == true,
+    // `backupKey` is what versions before SECR-02 wrote in plaintext; [RemoteProfileStore.loadSecured] seals it.
     backupKey: j['backupKey'] as String?,
+    backupKeySealed: j['backupKeySealed'] as String?,
   );
 
   final String host;
@@ -129,28 +143,37 @@ class RemoteProfile {
   final bool active;
 
   /// The key the server encrypts its automatic backups with (64 hex characters), made on this phone when they were
-  /// turned on; null while they never were. Kept here, beside the key that opens the server itself.
+  /// turned on; null while they never were, or while [backupKeySealed] could not be opened. In memory only: it is
+  /// never written to disk (SECR-02).
   final String? backupKey;
+
+  /// [backupKey] as the phone's Keystore sealed it. The only form on disk.
+  final String? backupKeySealed;
+
+  /// Whether a backup key exists, even if its sealed copy has not been opened yet.
+  bool get hasBackupKey => backupKey != null || backupKeySealed != null;
 
   /// The name ssh knows this server by.
   static const alias = 'griphub-vps';
 
-  RemoteProfile copyWith({bool? active, String? backupKey}) => RemoteProfile(
+  RemoteProfile copyWith({bool? active, String? backupKey, String? backupKeySealed}) => RemoteProfile(
     host: host,
     port: port,
     user: user,
     hostKey: hostKey,
     active: active ?? this.active,
     backupKey: backupKey ?? this.backupKey,
+    backupKeySealed: backupKeySealed ?? this.backupKeySealed,
   );
 
+  /// Never writes [backupKey] itself: only the sealed copy goes to disk.
   Map<String, dynamic> toJson() => {
     'host': host,
     'port': port,
     'user': user,
     'hostKey': hostKey,
     'active': active,
-    'backupKey': ?backupKey,
+    'backupKeySealed': ?backupKeySealed,
   };
 
   String get address => port == 22 ? host : '$host:$port';
@@ -225,6 +248,12 @@ class RemoteSetup {
   /// Termux build, and it only links with that environment's LD_LIBRARY_PATH pointing at the app's native
   /// libraries — a bare Process.run inherits the app process's environment, which has no such path, and the
   /// linker fails with "library libandroid-support.so not found".
+  ///
+  /// No passphrase, by design (SECR-04): every ssh here is `BatchMode yes` with no terminal, so nothing could type
+  /// one in. This is the app's own deploy key for the server, not the user's personal key; the copy on the phone is
+  /// protected by app-private storage and file modes (0700 folder, 0600 key), not by the Keystore. Wrapping it for
+  /// SSH_ASKPASS would need a passphrase source the ssh process can read, i.e. the passphrase in the app's storage
+  /// again, so the honest bound is what the modes give.
   Future<String> ensureKey({Map<String, String>? env}) async {
     Directory(sshDir).createSync(recursive: true);
     final pub = File('$keyPath.pub');
@@ -242,6 +271,7 @@ class RemoteSetup {
         keyPath,
       ], environment: env);
       if (r.exitCode != 0) throw StateError('Could not make an ssh key: ${r.stderr}'.trim());
+      await _restrictPermissions();
     }
     if (!pub.existsSync()) {
       final r = await Process.run(sshKeygen, ['-y', '-f', keyPath], environment: env);
@@ -255,6 +285,17 @@ class RemoteSetup {
   void forgetKey() {
     for (final f in [keyPath, '$keyPath.pub']) {
       if (File(f).existsSync()) File(f).deleteSync();
+    }
+  }
+
+  /// Best effort: ssh-keygen already writes 0600 and the folder normally follows the umask, so a missing `chmod` in
+  /// the app's bin folder is not an error. It only makes the modes explicit where one exists.
+  Future<void> _restrictPermissions() async {
+    try {
+      await Process.run('chmod', ['700', sshDir]);
+      await Process.run('chmod', ['600', keyPath]);
+    } on ProcessException {
+      // No chmod here: ssh-keygen's own 0600 is what protects the key.
     }
   }
 
@@ -677,10 +718,15 @@ class RemoteSetup {
 
 /// The profile on disk, so the app knows at start-up whether to use the server.
 class RemoteProfileStore {
-  RemoteProfileStore(this.file);
+  RemoteProfileStore(this.file, {this.vault});
 
   final File file;
 
+  /// Seals and opens the backup key. Set by RemoteMode to the Keystore one; a test may pass a fake instead.
+  BackupKeyVault? vault;
+
+  /// The profile as written. A key left in plaintext by an older version is still in it here; [loadSecured] moves it
+  /// into the Keystore. Sync, for callers that only need the server's address.
   RemoteProfile? load() {
     try {
       return RemoteProfile.fromJson((jsonDecode(file.readAsStringSync()) as Map).cast<String, dynamic>());
@@ -689,7 +735,42 @@ class RemoteProfileStore {
     }
   }
 
-  void save(RemoteProfile p) {
+  /// Reads the profile and makes its backup key usable: a plaintext key from an older version is sealed and the file
+  /// is rewritten without it, then a sealed key is opened in memory. Returns null when there is no profile.
+  Future<RemoteProfile?> loadSecured() async {
+    var p = load();
+    final v = vault;
+    if (p == null || v == null) return p;
+    if (p.backupKey != null) {
+      // A plaintext key from an older version (or one handed in): seal it, then rewrite without it. The rewrite
+      // also drops the old field when both forms happen to be there.
+      if (p.backupKeySealed == null) p = await _seal(p, v);
+      _write(p);
+    } else if (p.backupKeySealed != null) {
+      final opened = await v.open(p.backupKeySealed!);
+      if (opened != null) p = p.copyWith(backupKey: opened);
+    }
+    return p;
+  }
+
+  /// Writes the profile, sealing its backup key first. Returns the profile with the sealed copy attached (kept in
+  /// memory so the next save need not seal again). Throws, rather than writing the key in plaintext, when no vault is
+  /// there to seal it.
+  Future<RemoteProfile> save(RemoteProfile p) async {
+    var out = p;
+    if (p.backupKey != null && p.backupKeySealed == null) {
+      final v = vault;
+      if (v == null) throw StateError('This build cannot lock the backup key; it was not saved.');
+      out = await _seal(p, v);
+    }
+    _write(out);
+    return out;
+  }
+
+  Future<RemoteProfile> _seal(RemoteProfile p, BackupKeyVault v) async =>
+      p.copyWith(backupKeySealed: await v.seal(p.backupKey!));
+
+  void _write(RemoteProfile p) {
     file.parent.createSync(recursive: true);
     // Write beside and rename, so a crash never leaves half a file.
     final tmp = File('${file.path}.tmp')..writeAsStringSync(jsonEncode(p.toJson()));

@@ -140,6 +140,17 @@ void main() {
       expect(find.byType(MentionMenu), findsNothing);
       expect(find.textContaining('No chat is open'), findsNothing);
     });
+
+    testWidgets('a real host error while listing files is said, not swallowed', (tester) async {
+      final host = FakeHost();
+      host.answers['files_find'] = (_) => const HostError('The host stopped');
+      final agent = newAgent()..sessionId = 'chat-1';
+      await pumpLook(tester, const Look(), ChatScreen(agent: agent));
+      await tester.enterText(find.byType(TextField).last, '@x');
+      await frames(tester);
+      expect(find.byType(MentionMenu), findsNothing);
+      expect(find.text('The host stopped'), findsOneWidget);
+    });
   });
 
   group('sharing a chat', () {

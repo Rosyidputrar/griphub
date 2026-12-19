@@ -11,12 +11,29 @@ void main() {
     MessageAction('fork', 'Fork from here', Icons.call_split),
   ];
 
-  Future<Future<String?> Function()> harness(WidgetTester tester, String text, {double top = 100}) async {
+  const longActions = [
+    MessageAction('copy', 'Salin', Icons.copy),
+    MessageAction('edit', 'Edit & kirim ulang', Icons.edit),
+    MessageAction('fork', 'Cabangkan dari sini', Icons.call_split),
+  ];
+
+  Future<Future<String?> Function()> harness(
+    WidgetTester tester,
+    String text, {
+    double top = 100,
+    double textScale = 1,
+    bool reduced = false,
+    List<MessageAction> actions = actions,
+  }) async {
     String? result;
     var done = false;
     await tester.pumpWidget(
       MaterialApp(
         theme: buildTheme(Brightness.light),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale), disableAnimations: reduced),
+          child: child!,
+        ),
         home: Scaffold(
           body: Stack(
             children: [
@@ -100,5 +117,37 @@ void main() {
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
     expect(await result(), isNull);
+  });
+
+  testWidgets('UI-01: at 2x the rows grow to fit their label and never overlap', (tester) async {
+    final result = await harness(tester, 'Halo', textScale: 2, actions: longActions);
+    await tester.pump();
+    await tester.longPress(find.byType(UserBubble).first);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final copy = tester.getRect(find.text('Salin'));
+    final edit = tester.getRect(find.text('Edit & kirim ulang'));
+    final fork = tester.getRect(find.text('Cabangkan dari sini'));
+    // 46 dp rows with one line of text had the second line of a wrapped label drawn over the row below.
+    expect(copy.bottom, lessThanOrEqualTo(edit.top), reason: 'Salin at $copy, Edit at $edit');
+    expect(edit.bottom, lessThanOrEqualTo(fork.top), reason: 'Edit at $edit, Fork at $fork');
+    final row = tester.getSize(find.ancestor(of: find.text('Salin'), matching: find.byType(InkWell)).first);
+    expect(row.height, greaterThanOrEqualTo(48), reason: 'a row is at least 48 dp, was $row');
+    await tester.tap(find.text('Salin'));
+    await tester.pumpAndSettle();
+    expect(await result(), 'copy');
+  });
+
+  testWidgets('MOT-02: with animations off the menu is simply there', (tester) async {
+    final result = await harness(tester, 'Halo', reduced: true);
+    await tester.pump();
+    await tester.longPress(find.byType(UserBubble).first);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Copy'), findsOneWidget);
+    expect(tester.hasRunningAnimations, isFalse, reason: 'no 220 ms blur/scale ramp');
+    await tester.tap(find.text('Copy'));
+    await tester.pump();
+    expect(await result(), 'copy');
   });
 }

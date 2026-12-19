@@ -15,6 +15,8 @@ const out = mkdtempSync(join(here, "..", "build", "smartrouter-host-"));
 const hostFile = join(out, "host.mjs");
 const mockRouter = pathToFileURL(join(here, "fixtures", "mock-router.mjs")).href;
 export const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+/** The app's store-key handshake: the first record on stdin, never the environment (SEC-01). */
+export const STORE_KEY = "ab".repeat(32);
 
 before(async () => {
 	await build({
@@ -63,7 +65,6 @@ export async function host(t, mock = {}, opts = {}) {
 			HOME: dir,
 			GRIPHUB_WORKSPACE: ws,
 			GRIPHUB_DIR: join(dir, ".griphub"),
-			GRIPHUB_STORE_KEY: "ab".repeat(32),
 			PI_CODING_AGENT_DIR: agentDir,
 			GRIPHUB_MODE: undefined,
 			MOCK_TEXT: "Tokyo.",
@@ -72,6 +73,8 @@ export async function host(t, mock = {}, opts = {}) {
 		},
 		stdio: ["pipe", "pipe", "pipe"],
 	});
+	// The app sends the key first, before any command and before `ready`.
+	child.stdin.write(`${JSON.stringify({ type: "store_key", key: STORE_KEY })}\n`);
 	let stderr = "";
 	child.stderr.on("data", (d) => (stderr += d));
 	t.after(async () => {

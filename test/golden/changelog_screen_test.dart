@@ -129,8 +129,10 @@ void main() {
     expect(find.text('No versions to show yet.'), findsOneWidget);
   });
 
-  test('CHANGELOG.md is packed into the APK', () {
+  test('CHANGELOG.md is packed into the APK, and its English copy too', () {
     expect(File('pubspec.yaml').readAsStringSync(), contains('    - CHANGELOG.md'));
+    expect(File('pubspec.yaml').readAsStringSync(), contains('    - CHANGELOG.en.md'));
     expect(changelogAsset, 'CHANGELOG.md');
+    expect(changelogAssetEn, 'CHANGELOG.en.md');
   });
 }

@@ -4,6 +4,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
+import 'path_utils.dart';
+
+export 'path_utils.dart' show baseName, joinPath;
+
 /// What a path points at. Symbolic links are resolved: a link to a folder is [dir], a broken link is [missing].
 enum FsType { file, dir, missing }
 
@@ -68,6 +72,12 @@ abstract class AgentFs {
   Future<bool> exists(String path);
 
   Future<Uint8List> read(String path);
+
+  /// The first [length] bytes of [path] (or fewer), without loading the rest: for showing a file too large to open whole.
+  Future<Uint8List> readHead(String path, int length);
+
+  /// The largest file [read] will load into memory. [readHead] still works above it.
+  int get maxReadBytes;
 
   /// UTF-8 text; throws if the bytes are not valid UTF-8.
   Future<String> readString(String path);
@@ -141,39 +151,163 @@ class FsConflictException implements Exception {
 
 /// The agent runs on this phone: plain `dart:io`.
 class LocalFs implements AgentFs {
-  const LocalFs();
+  const LocalFs({this.root});
+
+  /// When set, links may not lead outside this folder: [list] reports them as missing, and every read, write or delete
+  /// through one is refused after its target is resolved. Null (the folder picker, attachment viewers) keeps every path
+  /// reachable, so the picker can still browse the whole phone.
+  final String? root;
+
+  /// Entries a listing returns at most, so one huge folder cannot stall the picker; the host caps its own at
+  /// `maxList` (agent/src/fs.ts).
+  static const maxEntries = 5000;
+
+  /// How many `stat` calls run at once: enough to hide the syscall latency without opening thousands of handles.
+  static const _statConcurrency = 8;
+
+  /// Where [path] really is, following links; null when it does not exist (yet).
+  Future<String?> _realPath(String path) async {
+    try {
+      return await File(path).resolveSymbolicLinks();
+    } on FileSystemException {
+      // A folder, or a name that does not exist yet.
+    }
+    try {
+      return await Directory(path).resolveSymbolicLinks();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// Where [path] really is when it (or a link along it) does not exist yet: links are followed component by
+  /// component, so a link in a parent folder is resolved before joining what follows it (`/proj/dirlink/x`, where
+  /// `dirlink -> /sdcard`, is `/sdcard/x`, not `/proj/dirlink/x`), and a chain of dangling links is followed with a
+  /// bound. Null when a link loops or cannot be read.
+  Future<String?> _resolveFenced(String path) async {
+    final real = await _realPath(path);
+    if (real != null) return real;
+    if (!path.startsWith('/')) return null;
+    final queue = path.split('/').where((p) => p.isNotEmpty).toList();
+    var resolved = '/';
+    var links = 0;
+    for (var i = 0; i < queue.length; i++) {
+      final part = queue[i];
+      if (part == '.') continue;
+      if (part == '..') {
+        resolved = parentPath(resolved);
+        continue;
+      }
+      final next = resolved == '/' ? '/$part' : '$resolved/$part';
+      FileSystemEntityType type;
+      try {
+        type = await FileSystemEntity.type(next, followLinks: false);
+      } on FileSystemException {
+        return null;
+      }
+      if (type == FileSystemEntityType.link) {
+        if (++links > 40) return null;
+        String target;
+        try {
+          target = await Link(next).target();
+        } on FileSystemException {
+          return null;
+        }
+        if (target.startsWith('/')) resolved = '/';
+        final targetParts = target.split('/').where((p) => p.isNotEmpty).toList();
+        queue.insertAll(i + 1, targetParts);
+        continue;
+      }
+      resolved = next;
+    }
+    return resolved;
+  }
+
+  /// Whether [path] is inside [root] once links are resolved. A name about to be created is judged by its nearest
+  /// existing parent, so a write cannot be aimed through a link that leads out.
+  Future<bool> _insideRoot(String path) async {
+    final fence = root;
+    if (fence == null) return true;
+    final realRoot = await _realPath(fence);
+    if (realRoot == null) return false;
+    final target = await _resolveFenced(path);
+    if (target == null) return false;
+    return target == realRoot || realRoot == '/' || target.startsWith('$realRoot/');
+  }
+
+  Future<void> _fence(String path) async {
+    if (!await _insideRoot(path)) {
+      throw FileSystemException('That path is outside this folder', path, const OSError('Operation not permitted', 1));
+    }
+  }
 
   @override
   bool get isLocal => true;
 
   @override
   Future<List<FsEntry>> list(String path, {bool detectGit = false}) async {
-    final out = <FsEntry>[];
+    await _fence(path);
+    // Collect first, then stat in a bounded batch: one `await` per entry in a single stream serialises every syscall,
+    // which is slow for big folders.
+    final entities = <FileSystemEntity>[];
     await for (final e in Directory(path).list(followLinks: false)) {
-      // stat() follows links, so a link to a folder lists as a folder.
-      final stat = await e.stat();
-      final type = switch (stat.type) {
-        FileSystemEntityType.directory => FsType.dir,
-        FileSystemEntityType.notFound => FsType.missing,
-        _ => FsType.file,
-      };
-      final isDir = type == FsType.dir;
-      out.add(
-        FsEntry(
-          path: e.path,
-          type: type,
-          size: stat.size,
-          modified: stat.modified,
-          isLink: e is Link,
-          isGit: detectGit && isDir && await Directory('${e.path}/.git').exists(),
-        ),
-      );
+      entities.add(e);
+      if (entities.length >= maxEntries) break;
     }
-    return out;
+    final out = List<FsEntry?>.filled(entities.length, null);
+    var next = 0;
+    Future<void> worker() async {
+      while (true) {
+        final i = next++;
+        if (i >= entities.length) return;
+        final e = entities[i];
+        try {
+          if (e is Link && !await _insideRoot(e.path)) {
+            // The link points somewhere the fence does not allow: show the name, never the target's type or size.
+            out[i] = FsEntry(
+              path: e.path,
+              type: FsType.missing,
+              size: -1,
+              modified: DateTime.fromMillisecondsSinceEpoch(0),
+              isLink: true,
+            );
+            continue;
+          }
+          // stat() follows links, so a link to a folder lists as a folder.
+          final stat = await e.stat();
+          final type = switch (stat.type) {
+            FileSystemEntityType.directory => FsType.dir,
+            FileSystemEntityType.notFound => FsType.missing,
+            _ => FsType.file,
+          };
+          final isDir = type == FsType.dir;
+          out[i] = FsEntry(
+            path: e.path,
+            type: type,
+            size: stat.size,
+            modified: stat.modified,
+            isLink: e is Link,
+            isGit: detectGit && isDir && await Directory('${e.path}/.git').exists(),
+          );
+        } catch (_) {
+          // Gone between the listing and the stat (or unreadable): show it as missing, not as an empty folder.
+          out[i] = FsEntry(
+            path: e.path,
+            type: FsType.missing,
+            size: -1,
+            modified: DateTime.fromMillisecondsSinceEpoch(0),
+            isLink: e is Link,
+          );
+        }
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < _statConcurrency; i++) worker()]);
+    return [for (final e in out) ?e];
   }
 
   @override
   Future<FsStat> stat(String path) async {
+    if (!await _insideRoot(path)) return const FsStat.missing();
     final s = await FileStat.stat(path);
     return switch (s.type) {
       FileSystemEntityType.notFound => const FsStat.missing(),
@@ -183,13 +317,37 @@ class LocalFs implements AgentFs {
   }
 
   @override
-  Future<bool> exists(String path) async => await FileSystemEntity.type(path) != FileSystemEntityType.notFound;
+  Future<bool> exists(String path) async =>
+      await _insideRoot(path) && await FileSystemEntity.type(path) != FileSystemEntityType.notFound;
 
   @override
-  Future<Uint8List> read(String path) => File(path).readAsBytes();
+  Future<Uint8List> read(String path) async {
+    await _fence(path);
+    return File(path).readAsBytes();
+  }
+
+  /// Only the start of the file is opened, so a huge file is not loaded into memory.
+  @override
+  Future<Uint8List> readHead(String path, int length) async {
+    if (length <= 0) return Uint8List(0);
+    await _fence(path);
+    final file = await File(path).open();
+    try {
+      return await file.read(length);
+    } finally {
+      await file.close();
+    }
+  }
+
+  /// The phone's memory is the limit; the editor applies its own, much smaller, editable-size rule.
+  @override
+  int get maxReadBytes => 1 << 62;
 
   @override
-  Future<String> readString(String path) => File(path).readAsString();
+  Future<String> readString(String path) async {
+    await _fence(path);
+    return File(path).readAsString();
+  }
 
   /// Modification times are compared to the millisecond, the precision the server side reports too.
   Future<void> _checkUnchanged(String path, DateTime? expected) async {
@@ -202,6 +360,7 @@ class LocalFs implements AgentFs {
 
   @override
   Future<FsStat> write(String path, Uint8List data, {DateTime? expectModified}) async {
+    await _fence(path);
     await _checkUnchanged(path, expectModified);
     await File(path).writeAsBytes(data);
     return stat(path);
@@ -209,6 +368,7 @@ class LocalFs implements AgentFs {
 
   @override
   Future<FsStat> writeString(String path, String text, {DateTime? expectModified}) async {
+    await _fence(path);
     await _checkUnchanged(path, expectModified);
     await File(path).writeAsString(text);
     return stat(path);
@@ -216,16 +376,25 @@ class LocalFs implements AgentFs {
 
   @override
   Future<void> createFile(String path) async {
+    await _fence(path);
     await File(path).create(recursive: true);
   }
 
   @override
   Future<void> mkdir(String path) async {
+    await _fence(path);
     await Directory(path).create(recursive: true);
   }
 
+  /// Throws (EEXIST) instead of replacing a name that exists. The check is repeated here, next to the rename, rather
+  /// than trusted from the screen that called it; a name created in the gap still loses, as rename(2) replaces it.
   @override
   Future<void> rename(String from, String to) async {
+    await _fence(from);
+    await _fence(to);
+    if (await FileSystemEntity.type(to, followLinks: false) != FileSystemEntityType.notFound) {
+      throw FileSystemException('Something with that name already exists', to, const OSError('File exists', 17));
+    }
     if (await FileSystemEntity.isDirectory(from)) {
       await Directory(from).rename(to);
     } else {
@@ -235,6 +404,11 @@ class LocalFs implements AgentFs {
 
   @override
   Future<void> copy(String from, String to) async {
+    await _fence(from);
+    await _fence(to);
+    if (await FileSystemEntity.type(to, followLinks: false) != FileSystemEntityType.notFound) {
+      throw FileSystemException('Something with that name already exists', to, const OSError('File exists', 17));
+    }
     if (await FileSystemEntity.isDirectory(from)) {
       await _copyDir(Directory(from), Directory(to));
     } else {
@@ -258,6 +432,7 @@ class LocalFs implements AgentFs {
 
   @override
   Future<void> delete(String path, {bool recursive = false}) async {
+    await _fence(path);
     if (await FileSystemEntity.isDirectory(path)) {
       await Directory(path).delete(recursive: recursive);
     } else {
@@ -268,6 +443,7 @@ class LocalFs implements AgentFs {
   @override
   Future<void> upload(String phonePath, String targetPath, {Progress? onProgress, CancelToken? cancel}) async {
     cancel?.check();
+    await _fence(targetPath);
     final total = await File(phonePath).length();
     await File(phonePath).copy(targetPath);
     onProgress?.call(total, total);
@@ -276,18 +452,36 @@ class LocalFs implements AgentFs {
   @override
   Future<String> toPhoneFile(String path, {Progress? onProgress, CancelToken? cancel}) async {
     cancel?.check();
+    await _fence(path);
     if (!await File(path).exists()) throw PathNotFoundException(path, const OSError('Not a file'));
     return path;
   }
 }
 
-/// UTF-8 decoding that never throws, for showing files that may not be clean text.
+/// UTF-8 decoding that never throws, for showing files that may not be clean text. Never use this for bytes that may be
+/// written back: the replacement characters make the file lossy.
 String decodeLenient(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
 
-/// The last segment of a `/` path, ignoring a trailing slash.
-String baseName(String path) {
-  final trimmed = path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
-  return trimmed.substring(trimmed.lastIndexOf('/') + 1);
+/// Whether [bytes] decode as UTF-8 without any replacement (strict). A UTF-8 BOM is fine: it decodes as U+FEFF.
+bool isValidUtf8(List<int> bytes) {
+  try {
+    utf8.decode(bytes);
+    return true;
+  } on FormatException {
+    return false;
+  }
+}
+
+/// A name from a picker or a draft as a single path segment safe to join under a folder: the last segment of either
+/// separator, with control characters (NUL included) rejected. Null when nothing usable is left, or when it is `.` or
+/// `..`, so a target built from it can never leave the folder it is joined to.
+String? safeFileName(String? raw) {
+  if (raw == null) return null;
+  final slash = raw.replaceAll('\\', '/');
+  final name = slash.substring(slash.lastIndexOf('/') + 1).trim();
+  if (name.isEmpty || name == '.' || name == '..') return null;
+  if (name.codeUnits.any((c) => c < 0x20 || c == 0x7f)) return null;
+  return name;
 }
 
 /// Everything before the last segment; `/` for a top-level path.
@@ -298,18 +492,3 @@ String parentPath(String path) {
   if (i == 0) return '/';
   return trimmed.substring(0, i);
 }
-
-/// A name next to [path] that nothing uses yet: `a copy.txt`, then `a copy 2.txt`, ...
-Future<String> freeCopyPath(AgentFs fs, String path) async {
-  final name = baseName(path);
-  final dot = name.lastIndexOf('.');
-  final stem = dot > 0 ? name.substring(0, dot) : name;
-  final ext = dot > 0 ? name.substring(dot) : '';
-  final dir = parentPath(path);
-  for (var n = 1; ; n++) {
-    final candidate = joinPath(dir, '$stem copy${n > 1 ? ' $n' : ''}$ext');
-    if (!await fs.exists(candidate)) return candidate;
-  }
-}
-
-String joinPath(String dir, String name) => dir.endsWith('/') ? '$dir$name' : '$dir/$name';

@@ -118,7 +118,7 @@ class _ServerGuideScreenState extends State<ServerGuideScreen> {
     final boxKey = _boxKey;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Server guide'))),
-      body: SingleChildScrollView(
+      body: ContentWidth(child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -252,6 +252,7 @@ class _ServerGuideScreenState extends State<ServerGuideScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

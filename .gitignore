@@ -65,6 +65,20 @@ android/key.properties
 *.keystore
 *.jks
 
+# Secrets and credentials (env files, private keys, Google service configs)
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.pfx
+*.key
+*.p8
+google-services.json
+GoogleService-Info.plist
+id_rsa
+id_ed25519
+
 # Host test bundles (agent/test)
 /agent/build/
 

@@ -78,20 +78,34 @@ class OfflinePromptStore {
       final data = jsonDecode(_file.readAsStringSync());
       return [for (final j in (data as List)) ?OfflinePrompt.fromJson(j)];
     } catch (_) {
+      // A file that is there but unreadable is kept aside, not treated as "no messages" and then overwritten (an
+      // empty queue is deleted, never saved as zero bytes).
+      try {
+        if (_file.existsSync()) {
+          _file.renameSync('${_file.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}');
+        }
+      } catch (_) {}
       return [];
     }
   }
 
   void save(List<OfflinePrompt> prompts) {
+    final target = _file;
+    final tmp = File('${target.path}.tmp');
     try {
       if (prompts.isEmpty) {
-        if (_file.existsSync()) _file.deleteSync();
+        if (target.existsSync()) target.deleteSync();
         return;
       }
-      _file.parent.createSync(recursive: true);
-      _file.writeAsStringSync(jsonEncode([for (final p in prompts) p.toJson()]));
+      target.parent.createSync(recursive: true);
+      // Written beside the real file, then renamed: a half-written queue must not replace the old one.
+      tmp.writeAsStringSync(jsonEncode([for (final p in prompts) p.toJson()]), flush: true);
+      tmp.renameSync(target.path);
     } catch (_) {
       // Storage full or gone: they still wait in memory for this run.
+      try {
+        if (tmp.existsSync()) tmp.deleteSync();
+      } catch (_) {}
     }
   }
 }

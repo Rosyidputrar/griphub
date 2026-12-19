@@ -40,9 +40,24 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   // Home takes over from here and offers to connect a model if none is set.
   void _start() => Appearance.instance.finishOnboarding();
 
-  void _next() => Motion.reduced(context)
-      ? pages.jumpToPage((pages.page ?? 0).round() + 1)
-      : pages.nextPage(duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
+  /// True while a slide is in flight: a second tap (or a double tap) would target the page after the next one.
+  bool _moving = false;
+
+  void _next() {
+    if (_moving) return;
+    final target = (pages.page ?? 0).round() + 1;
+    if (target >= _slides.length) return;
+    _moving = true;
+    if (Motion.reduced(context)) {
+      pages.jumpToPage(target);
+      _moving = false;
+    } else {
+      pages
+          .nextPage(duration: Motion.page, curve: Curves.easeOutCubic)
+          // The controller also completes early when the user swipes, so the flag always clears.
+          .whenComplete(() => _moving = false);
+    }
+  }
 
   /// Push the GripHub key screen; a saved key finishes onboarding straight
   /// into Home (no connect card — the key is already there). Backing out

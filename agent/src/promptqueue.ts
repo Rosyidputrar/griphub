@@ -77,10 +77,12 @@ export class PromptQueue {
 		if (!this.items.some((q) => q.id === id)) throw new Error("That message was already sent");
 		const rest = this.items.filter((q) => q.id !== id);
 		this.rebuilding = true;
+		this.items = [];
+		let i = 0;
 		try {
 			s.clearQueue();
-			this.items = [];
-			for (const q of rest) {
+			for (; i < rest.length; i++) {
+				const q = rest[i];
 				if (s.isStreaming) {
 					await s.prompt(q.text, { images: q.images, streamingBehavior: "followUp" });
 					this.items.push(q);
@@ -93,9 +95,12 @@ export class PromptQueue {
 				}
 			}
 		} finally {
+			// A re-queue that threw must not drop the message (and the ones after it) from both lists: what pi did not
+			// take stays in ours, in order, and the bubbles still show it.
+			if (i < rest.length) this.items.push(...rest.slice(i));
 			this.rebuilding = false;
+			this.changed();
 		}
-		this.changed();
 		return { items: this.items.map((q) => q.id) };
 	}
 }

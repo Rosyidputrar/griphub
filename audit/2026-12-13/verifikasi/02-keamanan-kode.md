@@ -1,0 +1,44 @@
+# Verifikasi Independen — 02 Keamanan Kode (SEC-01 … SEC-10)
+
+- **Sumber temuan:** `/tmp/opencode/griphub-audit-findings/02-keamanan-kode.md`
+- **Repo diverifikasi:** `/tmp/opencode/griphub-audit` @ `9f6c700` (read-only). `git diff 9f6c700..HEAD` hanya menambah `audit/`; kode aplikasi identik.
+- **Metode:** buka setiap `path:baris`, cocokkan kutipan, baca 15–30 baris konteks, telusuri call site/mitigasi. Tidak ada file repo yang diubah. Secret tidak dicetak.
+- **Catatan:** verdict menilai klaim temuan (masalah + dampak), bukan kualitas saran perbaikan.
+
+## Tabel Verifikasi
+
+| ID | Verdict | Lokasi dicek | Catatan bukti | Severity asli → koreksi |
+|---|---|---|---|---|
+| SEC-01 | **VALID** | `agent/src/secure.ts:22-26`; `BridgeActivity.kt:178-180`; `AgentRuntime.kt:119-126,141-145`; `agent/src/guard.ts:101-117`; `README` klaim kunci | Kutipan cocok: kunci 32 byte masuk lewat `extraEnv` → `pb.environment().putAll(...)`; `secure.ts` hanya `delete process.env.GRIPHUB_STORE_KEY` (tabel userspace). Di Linux/Android `unsetenv` tidak menghapus byte string pada blok environment awal, dan `/proc/<pid>/environ` membaca blok itu → proses se-UID (shell proot/box, postinstall `npm`) berpotensi memulihkannya. Mitigasi yang ditemukan: `guard.ts` memblok literal `/proc/*/environ`, `GRIPHUB_STORE_KEY`, `printenv` untuk tool bash — hanya *speed bump* (bisa diobfuskasi, dan skrip non-bash/`npm install` tidak melewatinya). Jalur remote sudah menghapus variabel (`AgentRuntime.kt:145`), jadi isu khusus host lokal. Perlu uji perangkat: `tr '\0' '\n' </proc/<pid-host>/environ` dan perilaku `hidepid`/SELinux. | High → **High** (dipertahankan; dampak = dekripsi seluruh store `enc1:`) |
+| SEC-02 | **VALID** | `lib/ui/preview_screen.dart:73-86,108-117`; `agent/src/preview.ts:160-205`; `lib/ui/preview_open.dart:31-49` | `JavaScriptMode.unrestricted` + `setAllowFileAccess(true)` benar. Mode server: semua file proyek disajikan pada origin yang sama di bawah `/<token>/...`; token terbaca dari `location.href`; tidak ada CSP/sandbox/`onNavigationRequest` (dikonfirmasi grep: nol hasil). Pengecualian dot-segmen/dotfile dan symlink keluar root ada, jadi baca lintas-file hanya untuk file non-dot di root preview — sesuai klaim. Eksfiltrasi `fetch` same-origin + `sendBeacon`/<img> ke internet mungkin. Mode lokal `loadHtmlString` + `baseUrl file://`; pembacaan lintas-file dibatasi default `allowFileAccessFromFileURLs=false` (catatan temuan sudah tepat). | Medium → **Medium** |
+| SEC-03 | **VALID** | `agent/src/host.ts:1992-2017` (kutipan 2012-2014); `agent/src/autobackup.ts:980-1040` (kutipan 1033-1034) | Restore hanya menolak komponen `..` (host) / `..`, kosong, leading `/` (autobackup). `workspace` menerima path apa pun tanpa filter dot, jadi `workspace/.git/hooks/*`, `.git/config`, `.env` bisa ditanam. `writeFileSync`/`openSync(...,"w")` mengikuti symlink; tidak ada `lstat`/`realpath` parent/O_NOFOLLOW. Mitigasi: allowlist `agent/` (host) dan snapshot server terautentikasi GCM — tidak menutup jalur workspace/symlink. Prasyarat: symlink di workspace dan pengguna melakukan restore zip pilihan. | Medium → **Medium** |
+| SEC-04 | **PARTIAL** | `lib/ui/chat_extras.dart:169`; `lib/ui/files_screen.dart:479,67`; `lib/agent/agent_fs.dart:269-272` | Sink memang tanpa sanitasi: `_join(_dir, f.name)` + `File(phonePath).copy(targetPath)` → nama `../../...` dapat keluar folder saat **impor** (nama dari `PlatformFile.name`, `DISPLAY_NAME` provider tidak disanitasi). Namun klaim untuk `chat_extras` tidak akurat: target `'$dir/${stamp}_${i}_${a.name}'` menaruh prefiks `<stamp>_<i>_` sebelum nama, sehingga `..` menjadi komponen `..._..` yang tidak ada dan nama absolut tetap relatif — traversal tidak tercapai lewat jalur lampiran. Mode server tertutup fence `Fs`. Mitigasi: tidak ada di `LocalFs`; celah nyata tinggal jalur impor `files_screen`. | Low → **Low** (dampak dipersempit ke `files_screen`; bukan naik) |
+| SEC-05 | **VALID** | `agent/src/fs.ts:14-18,229-240`; `agent/src/preview.ts:176-177,202` | `existing()`/`realpath` lalu `open(real, O_RDONLY|O_NONBLOCK)` tanpa `O_NOFOLLOW`, dan `createReadStream(real)` setelah cek — TOCTOU nyata. `fs.ts:14-18` mendokumentasikan batas ini. Pemeriksaan pasca-open hanya tipe file (`isFile`), bukan `dev/ino`/root. Dampak praktis rendah karena butuh akses tulis ke folder (agent se-UID / multi-user server). | Low → **Low** |
+| SEC-06 | **VALID** | `lib/ui/update_sheet.dart:185-188`; `lib/ui/links.dart:69-82`; `BridgeActivity.kt:329-332`; `lib/agent/agent_client.dart:199` | `onTapLink` catatan rilis memanggil `agent.client.openUrl(href)` langsung, melewati `openableUri` (allowlist `http/https/mailto/tel`). `openUrl` Android = `Intent(ACTION_VIEW, Uri.parse(...))` tanpa validasi skema. `file://` berisiko `FileUriExposedException`, tetapi `intent://`, `market://`, skema kustom tetap lolos. Perlu satu ketukan pengguna; isi catatan dari GitHub API. | Low → **Low** |
+| SEC-07 | **PARTIAL** | `agent/src/integrations.ts:1101-1113,1132-1142`; `lib/ui/accounts_screen.dart:927-963`; `lib/agent/remote_profile.dart:24-25,72-78`; `agent/src/host.ts:2588` | Benar: `saveSshHost` hanya `.trim()`, `writeSshConfig` menempel `HostName`/`User` mentah; tidak ada validator/`inputFormatters` di form. Tetapi klaim injeksi baris tidak tercapai lewat UI: `TextField` default `maxLines: 1`, dan `EditableText` menambahkan `FilteringTextInputFormatter.singleLineFormatter` untuk `maxLines == 1` (dikonfirmasi pada sumber Flutter), sehingga `\r\n` dari paste dibuang. `saveSshHost` hanya dipanggil dari `ssh_host_save` (form) — klaim “tempelan kode setup” tidak terbukti; SetupCode/`remote_profile` justru memakai `_hostOk`/`_userOk`. Sisa masalah: tidak ada validasi berlapis bila nilai masuk lewat jalur lain/versi framework berubah. | Low → **Info** (defense-in-depth; injeksi tidak terbukti) |
+| SEC-08 | **VALID** | `agent/src/workbench.ts:550-572`; `agent/src/host.ts:1993,2832-2833`; `lib/agent/features.dart:606-610` | `readZip` mempercayai central directory: `count` 16-bit (≤65535), `p`/`size`/`nameLen`/`local` dibaca tanpa cek batas buffer, `inflateRawSync(raw)` tanpa `maxOutputLength`. Zip pilihan pengguna (restore) dapat memicu `RangeError` tak tertangkap atau alokasi besar/OOM di host (DoS lokal). `inflateRawSync` punya batas default `kMaxLength`, tetapi tetap bisa menghabiskan memori. | Low → **Low** |
+| SEC-09 | **VALID** | `agent/src/host.ts:1921-1934,1945-1972,2830-2831`; `lib/agent/features.dart:603-606` | `createBackup` menulis `writeZip(entries)` polos ke `/storage/emulated/0/Download/GripHub` (fallback `workspace/backups`). Entri mencakup `agent/sessions/**` dan, bila `includeWorkspace`, workspace non-dot. Tidak ada enkripsi; berbeda dari auto-backup. Risiko bergantung kebijakan storage perangkat/aplikasi lain, tetapi perilaku kode sesuai klaim. | Info → **Info** |
+| SEC-10 | **VALID** | `lib/agent/agent_fs.dart:143-196,269-284`; `lib/ui/files_screen.dart:139-151`; `lib/ui/preview_open.dart:44-48` | `LocalFs` tidak punya fence: `read`/`readString`/`write`/`delete` memakai path apa adanya, `list` memakai `followLinks: false` tetapi `stat()` mengikuti link dan menampilkan target sebagai file/folder. `FilesScreen` memakai root dari pemanggil (default `agent.cwd`), tanpa batas setara `Fs` host; `openFilePreview` membaca isi file. Memerlukan interaksi pengguna; app lock tidak menambah kontrol file. | Info → **Info** |
+
+## Ringkasan
+
+- **VALID: 8** — SEC-01, SEC-02, SEC-03, SEC-05, SEC-06, SEC-08, SEC-09, SEC-10
+- **PARTIAL: 2** — SEC-04, SEC-07
+- **INVALID: 0**
+- **TIDAK_TERVERIFIKASI: 0**
+
+### Daftar PARTIAL dan koreksi
+
+1. **SEC-04 (PARTIAL, Low tetap).** Sink `files_screen.dart:479` + `LocalFs.upload` memang tanpa sanitasi dan bisa traversal saat impor. Klaim untuk `chat_extras.dart:169` berlebihan: prefiks `<stamp>_<i>_` membuat `..`/nama absolut tidak dapat keluar folder. Exploitabilitas juga bergantung `DISPLAY_NAME` provider (belum diuji di perangkat).
+2. **SEC-07 (PARTIAL, Low → Info).** Tidak ada validasi `host`/`user` (benar), tetapi injeksi newline lewat `TextField` satu baris tidak tercapai karena `singleLineFormatter` Flutter membuang `\r\n`; satu-satunya caller `saveSshHost` adalah form SSH, bukan kode setup. Tetap layak sebagai perbaikan defense-in-depth.
+
+### Severity naik/turun
+- **Turun:** SEC-07 `Low → Info`.
+- **Naik:** tidak ada.
+- **Dipertahankan:** SEC-01 High, SEC-02 Medium, SEC-03 Medium, SEC-04 Low, SEC-05/06/08 Low, SEC-09/10 Info.
+
+### Perlu uji runtime/perangkat (bukan penentu verdict)
+- SEC-01: baca `/proc/<pid-host>/environ` dari shell box/proot dan cek mount `hidepid`/SELinux pada API target.
+- SEC-02: mode `file://` pada versi WebView target (default `allowFileAccessFromFileURLs`).
+- SEC-04: perilaku `file_picker`/DocumentsProvider dalam menormalkan `DISPLAY_NAME`.
+- SEC-07: paste multiline ke field pada perangkat (konfirmasi perilaku framework).

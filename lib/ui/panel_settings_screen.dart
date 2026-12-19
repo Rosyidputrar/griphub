@@ -60,7 +60,7 @@ class _PanelSettingsScreenState extends State<PanelSettingsScreen> with WidgetsB
     final allowed = _allowed;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Floating panel'))),
-      body: ListView(
+      body: ContentWidth(child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
         children: [
           Text(tr('Ask GripHub from any app'), style: text.headlineSmall),
@@ -119,6 +119,7 @@ class _PanelSettingsScreenState extends State<PanelSettingsScreen> with WidgetsB
             PrimaryButton(label: tr('Open system settings'), icon: LucideIcons.settings, onPressed: () => _call(widget.agent.client.requestOverlayPermission)),
           ],
         ],
+      ),
       ),
     );
   }

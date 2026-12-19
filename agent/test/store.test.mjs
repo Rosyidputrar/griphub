@@ -18,14 +18,15 @@ const OTHER_KEY = "cd".repeat(32);
 mkdirSync(join(here, "..", "build"), { recursive: true });
 const dir = mkdtempSync(join(here, "..", "build", "store-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
-// secure.ts reads its key from the environment once, at import, so every case that needs another key (or none) is a child
-// process. One bundle holds secure.ts and state.ts, so they share the list of problems the way they do in the host.
+// secure.ts no longer reads its key from the environment (SEC-01); each case initializes it explicitly, so every case
+// that needs another key (or none) is a child process. One bundle holds secure.ts and state.ts, so they share the list
+// of problems the way they do in the host.
 const entry = join(dir, "entry.ts");
 writeFileSync(entry, `export * from ${JSON.stringify(join(here, "..", "src", "secure.ts"))};\nexport * from ${JSON.stringify(join(here, "..", "src", "state.ts"))};\n`);
 const store = join(dir, "store.mjs");
 await build({ entryPoints: [entry], outfile: store, bundle: true, platform: "node", format: "esm", logLevel: "error" });
-process.env.GRIPHUB_STORE_KEY = KEY;
 const secure = await import(store);
+secure.initStoreKey(KEY);
 
 let n = 0;
 const fresh = () => {
@@ -44,13 +45,15 @@ function encryptWith(keyHex, value) {
 	return "enc1:" + Buffer.concat([iv, c.getAuthTag(), ct]).toString("base64");
 }
 
-/** Runs [body] (with `store` imported) in a child process, with [key] as the store key or none. */
+/** Runs [body] (with `store` imported and its key initialized when one is given) in a child process. */
 function child(body, { key = KEY } = {}) {
 	const file = join(dir, `child-${++n}.mjs`);
-	writeFileSync(file, `import * as store from ${J(store)};\nconst problems = [];\nstore.onStoreProblem((p) => problems.push(p));\n${body}\n`);
+	writeFileSync(
+		file,
+		`import * as store from ${J(store)};\n${key ? `store.initStoreKey(${J(key)});\n` : ""}const problems = [];\nstore.onStoreProblem((p) => problems.push(p));\n${body}\n`,
+	);
 	const env = { ...process.env };
 	delete env.GRIPHUB_STORE_KEY;
-	if (key) env.GRIPHUB_STORE_KEY = key;
 	const r = spawnSync(process.execPath, [file], { env, encoding: "utf8", timeout: 30_000 });
 	assert.equal(r.status, 0, r.stderr);
 	return r.stdout.trim() ? JSON.parse(r.stdout.trim().split("\n").pop()) : null;
@@ -61,12 +64,14 @@ test("a save is whole or not at all: a process killed in the middle of saving ne
 	const writer = join(dir, "writer.mjs");
 	writeFileSync(
 		writer,
-		`import { writeSecureJson } from ${J(store)};
+		`import * as store from ${J(store)};
+const { writeSecureJson } = store;
+store.initStoreKey(${J(KEY)});
 const pad = "x".repeat(8_000_000); // large, so that a save takes long enough to be caught in the middle
 for (let i = 0; ; i++) { writeSecureJson(${J(file)}, { i, pad }); if (i === 0) console.log("first"); }`,
 	);
 	for (let round = 0; round < 8; round++) {
-		const p = spawn(process.execPath, [writer], { env: { ...process.env, GRIPHUB_STORE_KEY: KEY }, stdio: ["ignore", "pipe", "ignore"] });
+		const p = spawn(process.execPath, [writer], { env: { ...process.env }, stdio: ["ignore", "pipe", "ignore"] });
 		await new Promise((r) => p.stdout.once("data", r)); // the first save is done
 		await new Promise((r) => setTimeout(r, 40 + round * 23)); // then killed at a different moment each round
 		p.kill("SIGKILL");

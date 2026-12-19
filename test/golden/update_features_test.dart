@@ -21,6 +21,7 @@ import 'package:griphub_agent/ui/server_guide.dart';
 import 'package:griphub_agent/ui/tasks_screen.dart';
 
 import 'harness.dart';
+import '../support/fake_backup_key_vault.dart';
 
 const _looks = [Look(), Look(dark: true, language: 'id'), Look(language: 'id', textScale: 1.3, width: 320)];
 
@@ -577,10 +578,10 @@ void main() {
     Future<dynamic> agentWith({required bool active}) async {
       FakeHost();
       final agent = newAgent();
-      final store = RemoteProfileStore(File('${home.path}/.griphub/remote.json'))
-        ..save(
-          RemoteProfile(host: 'vps.example.com', port: 22, user: 'griphub', hostKey: 'ssh-ed25519 AAAA', active: active, backupKey: 'ab' * 32),
-        );
+      final store = RemoteProfileStore(File('${home.path}/.griphub/remote.json'), vault: const FakeBackupKeyVault());
+      await store.save(
+        RemoteProfile(host: 'vps.example.com', port: 22, user: 'griphub', hostKey: 'ssh-ed25519 AAAA', active: active, backupKey: 'ab' * 32),
+      );
       agent.remote.configure(setup: RemoteSetup(home: home.path), store: store);
       final at = goldenNow.subtract(const Duration(minutes: 40)).millisecondsSinceEpoch;
       // A snapshot (a server's backup since they are incremental), fetched with only what changed since the last.
@@ -621,11 +622,11 @@ void main() {
         return attempts == 1 ? HostError('The connection to the server was lost.') : {'enabled': false, 'backups': const []};
       };
       final agent = newAgent();
-      agent.remote.configure(
-        setup: RemoteSetup(home: home.path),
-        store: RemoteProfileStore(File('${home.path}/.griphub/remote.json'))
-          ..save(RemoteProfile(host: 'vps.example.com', port: 22, user: 'griphub', hostKey: 'ssh-ed25519 AAAA', active: true, backupKey: 'ab' * 32)),
+      final store = RemoteProfileStore(File('${home.path}/.griphub/remote.json'), vault: const FakeBackupKeyVault());
+      await store.save(
+        RemoteProfile(host: 'vps.example.com', port: 22, user: 'griphub', hostKey: 'ssh-ed25519 AAAA', active: true, backupKey: 'ab' * 32),
       );
+      agent.remote.configure(setup: RemoteSetup(home: home.path), store: store);
       await pumpLook(tester, const Look(), Scaffold(body: ListView(padding: const EdgeInsets.all(16), children: [ServerBackupCard(agent: agent)])), height: 560);
       await frames(tester, 4);
       expect(find.textContaining('Could not read the server\'s backup status'), findsOneWidget);

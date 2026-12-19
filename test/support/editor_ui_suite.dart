@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:griphub_agent/agent/agent_controller.dart';
@@ -196,6 +197,58 @@ void editorUiSuite(FsVariant variant) {
       await settle(tester);
       await tapSave(tester);
       expect(File(p('w.txt')).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
+    });
+
+    testWidgets('a UTF-8 BOM and Windows line endings survive a save', (tester) async {
+      File(p('bom.txt')).writeAsBytesSync([0xEF, 0xBB, 0xBF, ...utf8.encode('one\r\ntwo\r\n')]);
+      final c = await open(tester, 'bom.txt');
+      expect(c.text, 'one\ntwo\n', reason: 'the BOM is not text to edit');
+
+      c.text = 'one\ntwo\nthree\n';
+      await settle(tester);
+      await tapSave(tester);
+
+      final bytes = File(p('bom.txt')).readAsBytesSync();
+      expect(bytes.sublist(0, 3), [0xEF, 0xBB, 0xBF], reason: 'the BOM is put back');
+      expect(utf8.decode(bytes.sublist(3)), 'one\r\ntwo\r\nthree\r\n', reason: 'CRLF is put back');
+      expect(conflict, findsNothing);
+    });
+
+    testWidgets('a file that is not UTF-8 opens read-only and its bytes are never rewritten', (tester) async {
+      final original = [0x63, 0x61, 0x66, 0xE9, 0x0A]; // "café\n" in Latin-1
+      File(p('latin.txt')).writeAsBytesSync(original);
+      final c = await open(tester, 'latin.txt');
+
+      expect(c.text, 'caf\uFFFD\n', reason: 'it can be looked at, with the bad byte marked');
+      expect(find.textContaining('UTF-8'), findsOneWidget);
+      expect(find.byTooltip('Save'), findsNothing, reason: 'there is no way to write it back lossily');
+
+      // Even if the buffer could be changed, saving is refused before any write.
+      c.text = 'edited';
+      await settle(tester);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+      await settle(tester);
+      expect(File(p('latin.txt')).readAsBytesSync(), original);
+    });
+
+    testWidgets('a valid UTF-8 file full of control bytes opens as binary, not as editable text', (tester) async {
+      // Every other byte is 0x01, which is valid UTF-8: the old NUL-only check would have loaded it as text.
+      final original = List<int>.generate(200, (i) => i.isEven ? 0x61 : 0x01);
+      File(p('bin.dat')).writeAsBytesSync(original);
+      agent = await variant.makeAgent(tester, dir);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: EditorScreen(agent: agent, path: p('bin.dat')),
+        ),
+      );
+      await settle(tester);
+
+      expect(find.text('Binary file'), findsOneWidget);
+      expect(find.byTooltip('Save'), findsNothing);
+      expect(File(p('bin.dat')).readAsBytesSync(), original);
     });
   });
 }

@@ -72,7 +72,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
         appBar: AppBar(
           title: Text(tr('Accounts & servers')),
         ),
-        body: !it.loaded
+        body: ContentWidth(
+          child: !it.loaded
             ? const Center(child: BusySpinner(size: 18))
             : ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
@@ -200,6 +201,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                   _GithubClientIdField(agent: widget.agent, onSaved: _snack),
                 ],
               ),
+        ),
       ),
     );
   }
@@ -235,15 +237,7 @@ class _Header extends StatelessWidget {
   final Widget? trailing;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.fromLTRB(4, 24, 0, trailing == null ? 8 : 0),
-    child: Row(
-      children: [
-        Expanded(child: Text(label.toUpperCase(), style: Theme.of(context).textTheme.labelSmall)),
-        if (trailing != null) SectionAction(child: trailing!),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) => SectionLabel(label, trailing: trailing);
 }
 
 class _Card extends StatelessWidget {
@@ -428,7 +422,16 @@ class _GithubConnectState extends State<_GithubConnect> {
                   children: [
                     BusySpinner(size: 12),
                     const SizedBox(width: 8),
-                    Text(tr('Waiting for you to approve on GitHub…'), style: text.bodySmall),
+                    // On a 320 dp phone at 1.3x this line overflowed its card; it wraps and centres instead.
+                    Flexible(
+                      child: Text(
+                        tr('Waiting for you to approve on GitHub…'),
+                        style: text.bodySmall,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 ),
               ],
@@ -882,6 +885,13 @@ class _HostTile extends StatelessWidget {
                         [host.address, if (host.path != null) host.path!].join('  ·  '),
                         style: TextStyle(fontFamily: mono, fontSize: 11.5, color: p.muted),
                       ),
+                      if (host.fingerprint != null) ...[
+                        const SizedBox(height: 2),
+                        SelectableText(
+                          host.fingerprint!,
+                          style: TextStyle(fontFamily: mono, fontSize: 10.5, color: p.muted),
+                        ),
+                      ],
                     ],
                   ),
                 ),

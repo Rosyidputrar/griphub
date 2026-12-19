@@ -177,13 +177,15 @@ object Updater {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }
 
-    /** "started", "permission" (sent to the system setting first), "missing", "corrupt" or "error:…". */
+    /** "started", "permission" (sent to the system setting first), "missing", "missing_digest", "corrupt" or "error:…". */
     private fun install(context: Context): String {
         val prefs = prefs(context)
         val file = prefs.getString("file", null)?.let(::File)
         if (file == null || !file.exists() || status(context)["status"] != "done") return "missing"
+        // An update without a checksum cannot be verified, so refuse it instead of warning.
         val expected = prefs.getString("sha256", null)
-        if (!expected.isNullOrEmpty() && sha256(file) != expected) {
+        if (expected.isNullOrEmpty()) return "missing_digest"
+        if (sha256(file) != expected) {
             clear(context)
             return "corrupt"
         }
@@ -223,7 +225,8 @@ object Updater {
     /** Lets the user know when a download finishes while the app is in the background. */
     fun onDownloadComplete(context: Context, id: Long) {
         val prefs = prefs(context)
-        if (id != prefs.getLong("id", -1)) return
+        // -1 is DownloadManager's "no extra": it must not match a missing stored id by itself.
+        if (id < 0 || id != prefs.getLong("id", -1)) return
         val ok = status(context)["status"] == "done"
         val version = prefs.getString("version", "") ?: ""
         Notifications.post(

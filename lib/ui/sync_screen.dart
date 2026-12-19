@@ -81,10 +81,15 @@ class _SyncScreenState extends State<SyncScreen> {
   }
 
   Future<void> _syncNow() async {
-    await it.syncNow();
-    await it.refreshSync().catchError((_) {});
-    final pending = it.sync?.pendingDelete ?? const [];
-    if (pending.isNotEmpty && mounted) await _confirmDelete(pending);
+    try {
+      await it.syncNow();
+      await it.refreshSync().catchError((_) {});
+      final pending = it.sync?.pendingDelete ?? const [];
+      if (pending.isNotEmpty && mounted) await _confirmDelete(pending);
+    } catch (e) {
+      // A host that is unreachable (or sync off) can throw here; the status may not say why.
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    }
   }
 
   /// Local chats another phone deleted are only removed here after this
@@ -124,7 +129,7 @@ class _SyncScreenState extends State<SyncScreen> {
     final text = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(title: Text(tr('GitHub sync'))),
-      body: ListenableBuilder(
+      body: ContentWidth(child: ListenableBuilder(
         listenable: it,
         builder: (context, _) {
           final s = it.sync;
@@ -264,7 +269,7 @@ class _SyncScreenState extends State<SyncScreen> {
             ],
           );
         },
-      ),
+      )),
     );
   }
 }

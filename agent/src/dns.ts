@@ -7,6 +7,7 @@
 
 import dns from "node:dns";
 import { isIP } from "node:net";
+import { isLoopbackHost } from "./netutil.js";
 
 export type DnsMode = "system" | "cloudflare" | "google" | "custom";
 
@@ -40,7 +41,11 @@ export function validateCustomDohUrl(url: string): string | null {
 	} catch {
 		return "Not a valid URL";
 	}
-	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "DoH URL must use http(s)";
+	// Plain http would let anyone on the way read or rewrite every name the phone resolves (NET-04). Only a resolver
+	// on this machine may use it.
+	if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
+		return "DoH URL must use https (http only for a resolver on this phone)";
+	}
 	if (!parsed.hostname) return "DoH URL needs a hostname";
 	return null;
 }

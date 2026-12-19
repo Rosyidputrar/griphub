@@ -305,7 +305,7 @@ class TrustedDomainsScreen extends StatelessWidget {
         final domains = Appearance.instance.trustedDomains;
         return Scaffold(
           appBar: AppBar(title: Text(tr('Trusted domains'))),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
             children: [
               Padding(
@@ -358,7 +358,7 @@ class TrustedDomainsScreen extends StatelessWidget {
                   ],
                 ),
             ],
-          ),
+          )),
         );
       },
     );

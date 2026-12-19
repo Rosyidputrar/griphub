@@ -5,6 +5,7 @@ import 'package:griphub_agent/agent/agent_fs.dart';
 import 'package:griphub_agent/agent/drafts.dart';
 import 'package:griphub_agent/agent/sent_attachments.dart';
 import 'package:griphub_agent/ui/chat_extras.dart';
+import 'package:griphub_agent/ui/i18n.dart';
 
 void main() {
   late Directory root;
@@ -120,5 +121,56 @@ void main() {
     expect(prompt.images, isEmpty);
     expect(prompt.files, hasLength(1));
     expect(prompt.text, contains('Attached files:'));
+    // FUNC-A-08: a picture too large to read is said, not silently turned into a path.
+    expect(prompt.notices, hasLength(1));
+    expect(prompt.notices.single, contains('big.jpg'));
+    expect(prompt.notices.single, contains('sent as a file'));
+  });
+
+  test('preparePrompt keeps a name that looks like a path inside .attachments', () async {
+    final cwd = Directory('${root.path}/proj5')..createSync();
+    final src = File('${root.path}/escape.txt')..writeAsStringSync('x');
+    final prompt = await preparePrompt(
+      '',
+      [Attachment(src.path, '../../escape.txt')],
+      cwd.path,
+      const LocalFs(),
+    );
+    expect(prompt.files, hasLength(1));
+    final target = prompt.files.single.path;
+    expect(target, startsWith('${cwd.path}/.attachments/'));
+    expect(target, endsWith('_escape.txt'), reason: 'only the basename becomes the target');
+    expect(File(target).existsSync(), isTrue);
+    expect(File('${cwd.path}/escape.txt').existsSync(), isFalse);
+  });
+
+  test('preparePrompt leaves out a file past the upload limit, with a notice', () async {
+    final cwd = Directory('${root.path}/proj4')..createSync();
+    final huge = File('${root.path}/huge.bin');
+    final raf = huge.openSync(mode: FileMode.write);
+    raf.truncateSync(maxAttachmentBytes);
+    raf.closeSync();
+    final prompt = await preparePrompt(
+      'x',
+      [Attachment(huge.path, 'huge.bin')],
+      cwd.path,
+      const LocalFs(),
+    );
+    expect(prompt.files, isEmpty, reason: 'nothing is uploaded for a file that will not be sent');
+    expect(prompt.text, 'x');
+    expect(prompt.notices, hasLength(1));
+    expect(prompt.notices.single, contains('huge.bin'));
+    expect(prompt.notices.single, contains(tr('Too large to send')));
+  });
+
+  test('a large paste is written in the background and preparePrompt waits for it', () async {
+    final cwd = Directory('${root.path}/proj3')..createSync();
+    final text = 'pasted text\n' * 10000; // over the size written before the call returns
+    final a = pastedAttachment(text);
+    addTearDown(() => File(a.path).parent.deleteSync(recursive: true));
+    // The chip has its path at once; the contents land on disk off the UI thread.
+    final prompt = await preparePrompt('', [a], cwd.path, const LocalFs());
+    expect(prompt.files, hasLength(1));
+    expect(File(prompt.files.single.path).readAsStringSync(), text);
   });
 }

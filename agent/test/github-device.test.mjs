@@ -99,6 +99,14 @@ const gitHeader = () => {
 		return "";
 	}
 };
+/** The header git gets from the environment (SECR-03: never from ~/.gitconfig). */
+const envHeader = () => {
+	const count = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+	for (let i = 0; i < count; i++) {
+		if (process.env[`GIT_CONFIG_KEY_${i}`] === "http.https://github.com/.extraheader") return process.env[`GIT_CONFIG_VALUE_${i}`] ?? "";
+	}
+	return "";
+};
 const basic = (token) => `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -125,7 +133,8 @@ test("the host waits for the approval by itself: nobody asks it, and the sign-in
 	assert.equal(gh.tokenCalls, 3, "the host asked GitHub three times, on its own");
 	assert.equal(it.store.github.login, "akun1");
 	assert.equal(it.store.github.refreshToken, "ghr_dev", "the refresh token comes along, as for any device-flow sign-in");
-	assert.equal(gitHeader(), basic("ghu_dev"), "git has the token");
+	assert.equal(gitHeader(), "", "the token is not written to ~/.gitconfig");
+	assert.equal(envHeader(), basic("ghu_dev"), "git has the token from the environment");
 	assert.equal(it.changes, 1, "the app is told the account changed, so it shows it without having waited");
 	await pause(120);
 	assert.equal(gh.tokenCalls, 3, "and it stops asking once signed in");

@@ -10,6 +10,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import { readSecureJson, writeSecureJson } from "./secure.js";
+import { untrusted } from "./untrusted.js";
+import { isLoopbackHost } from "./netutil.js";
 
 export interface McpServerConfig {
 	id: string;
@@ -35,6 +37,80 @@ interface Live {
 
 const toolName = (server: string, tool: string) =>
 	`mcp_${server}_${tool}`.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 64);
+
+/**
+ * The environment a local MCP server is started with (AGT-06): only what a process needs to find its tools and the
+ * values the user put in the server's own config. The host's tokens and provider keys are not passed on: a server
+ * command from `npx -y ...` should not inherit everything the app runs with. A server that really needs a token gets
+ * it by name in its `env` in the app.
+ */
+const BASE_ENV = [
+	"PATH",
+	"HOME",
+	"LANG",
+	"LC_ALL",
+	"TERM",
+	"TMPDIR",
+	"USER",
+	"SHELL",
+	"PWD",
+	// The runtime itself, not secrets: on the phone node, git and the container launcher only work with these
+	// (AgentRuntime.kt, tool/box.sh). Without them a local server cannot load its libraries or start the container.
+	"LD_LIBRARY_PATH",
+	"PI_CODING_AGENT_DIR",
+	"GRIPHUB_WORKSPACE",
+	"GRIPHUB_HOME",
+	"GRIPHUB_FILES",
+	"GRIPHUB_ROOTFS",
+	"GRIPHUB_PROOT",
+	"GRIPHUB_PROOT_LOADER",
+	"NODE_OPTIONS",
+	"NODE_EXTRA_CA_CERTS",
+	"SSL_CERT_FILE",
+	"CURL_CA_BUNDLE",
+	"GIT_EXEC_PATH",
+	"GIT_TEMPLATE_DIR",
+	"GIT_CONFIG_NOSYSTEM",
+	"GIT_SSL_CAINFO",
+	"GIT_SSH_COMMAND",
+	"XDG_RUNTIME_DIR",
+	// Windows equivalents, for a server agent there.
+	"APPDATA",
+	"LOCALAPPDATA",
+	"USERPROFILE",
+	"SYSTEMROOT",
+	"SystemRoot",
+	"TEMP",
+	"TMP",
+	"COMSPEC",
+	"PATHEXT",
+];
+
+export function mcpEnv(s: Pick<McpServerConfig, "env">): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const key of BASE_ENV) {
+		const value = process.env[key];
+		if (value !== undefined) env[key] = value;
+	}
+	// Explicit values from the server's config win, and only those are added beyond the list above.
+	for (const [key, value] of Object.entries(s.env ?? {})) if (typeof value === "string" && value) env[key] = value;
+	return env;
+}
+
+/** The URL an MCP http server is allowed to use: http(s) only, and plain http only on this machine (AGT-06). */
+export function checkMcpUrl(raw: string): string {
+	let url: URL;
+	try {
+		url = new URL(raw);
+	} catch {
+		throw new Error("The MCP server URL is not a valid URL");
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("The MCP server URL must use http or https");
+	if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
+		throw new Error("Plain http is only allowed for a server on this machine; use https for a remote one");
+	}
+	return url.toString();
+}
 
 export class Mcp {
 	private servers: McpServerConfig[] = [];
@@ -81,16 +157,17 @@ export class Mcp {
 		this.live.set(s.id, entry);
 		this.onChange();
 		try {
+			const env = mcpEnv(s);
 			const transport =
 				s.type === "http"
-					? new StreamableHTTPClientTransport(new URL(s.url!), { requestInit: { headers: s.headers ?? {} } })
+					? new StreamableHTTPClientTransport(new URL(checkMcpUrl(s.url!)), { requestInit: { headers: s.headers ?? {} } })
 					: new StdioClientTransport(
 							s.inContainer
-								? { command: this.shells.box(), args: ["-c", s.command!], env: { ...(process.env as any), ...s.env }, stderr: "pipe" }
+								? { command: this.shells.box(), args: ["-c", s.command!], env, stderr: "pipe" }
 								: {
 										command: this.shells.shell,
 										args: ["-c", s.command!],
-										env: { ...(process.env as any), ...s.env },
+										env,
 										stderr: "pipe",
 									},
 						);
@@ -130,6 +207,7 @@ export class Mcp {
 		};
 		if (s.type === "stdio" && !s.command) throw new Error("Enter the command that starts the server");
 		if (s.type === "http" && !s.url) throw new Error("Enter the server URL");
+		if (s.type === "http") s.url = checkMcpUrl(s.url!);
 		const i = this.servers.findIndex((x) => x.id === s.id);
 		if (i >= 0) this.servers[i] = s;
 		else this.servers.push(s);
@@ -161,10 +239,11 @@ export class Mcp {
 					parameters: Type.Unsafe(t.inputSchema ?? { type: "object", properties: {} }),
 					async execute(_id: string, params: any) {
 						const result: any = await l.client.callTool({ name: t.name, arguments: params ?? {} });
+						const source = `mcp:${s.name}:${t.name}`;
 						const content = (result.content ?? []).map((c: any) =>
 							c.type === "image"
 								? { type: "image", data: c.data, mimeType: c.mimeType }
-								: { type: "text", text: c.type === "text" ? c.text : JSON.stringify(c) },
+								: { type: "text", text: c.type === "text" ? untrusted(source, c.text) : untrusted(source, JSON.stringify(c)) },
 						);
 						if (result.isError) throw new Error(content.map((c: any) => c.text ?? "").join("\n") || "MCP tool failed");
 						return { content: content.length ? content : [{ type: "text", text: "(no output)" }], details: undefined };

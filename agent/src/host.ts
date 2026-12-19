@@ -14,6 +14,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdir as readdirAsync, readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -30,7 +31,15 @@ import {
 	VERSION,
 } from "@earendil-works/pi-coding-agent";
 import { agentsFileText, isManaged } from "./agents-file.js";
-import { AutoBackup, decryptBackup, isSnapshot, restoreBackup, restoreSnapshot } from "./autobackup.js";
+import {
+	AutoBackup,
+	decryptBackup,
+	isSnapshot,
+	restoreBackup,
+	restoreTarget,
+	restoreSnapshot,
+	writeRestoredFile,
+} from "./autobackup.js";
 import { CHAT_TOOLS, chatDate, chatDir, chatModeExtension, chatSystemPrompt, isChatCwd, modeOf } from "./chatmode.js";
 import { Checkpoints } from "./checkpoints.js";
 import { Container, type Distro } from "./container.js";
@@ -51,6 +60,7 @@ import { PodmanBox } from "./podmanbox.js";
 import { Preview } from "./preview.js";
 import { CustomProviders, fetchModels, generateImage, GRIPHUB_API, GRIPHUB_BASE_URL, GRIPHUB_ID, ImageError, listImageModels } from "./providers.js";
 import { type RunSession, Runner } from "./runs.js";
+import { hasStoreKey, initStoreKey, initStoreKeyFromEnv } from "./secure.js";
 import { onStoreProblem, storeProblemMessage } from "./state.js";
 import { serialQueue, swapSession } from "./sessionswap.js";
 import { startWatchdog } from "./watchdog.js";
@@ -79,6 +89,8 @@ import {
 	usageSummary,
 	wibDay,
 	writeZip,
+	ZIP_MAX_ENTRIES,
+	ZIP_MAX_TOTAL,
 } from "./workbench.js";
 import { FALLBACK_RATES, messageCost, requestEstimate, usageOf, usePricingRouter } from "./pricing.js";
 import { PromptQueue } from "./promptqueue.js";
@@ -616,8 +628,10 @@ const promptQueue = new PromptQueue(
 /** One chat switch or rebuild at a time (sessionswap.ts). */
 const oneSwitch = serialQueue();
 
-function openSession(sessionManager: SessionManager) {
+function openSession(sessionManager: SessionManager, opts: { keepCompanion?: boolean } = {}) {
 	return oneSwitch(async () => {
+		// Rebuilding the same chat (a setting, shell or MCP change) is not leaving it: the companion stays on it.
+		const keepCompanion = !!opts.keepCompanion && !!session && companionSession === session.sessionId;
 		// The new session is built before the old one is let go of: a build that fails leaves the open chat as it was.
 		let modelFallbackMessage: string | undefined;
 		await swapSession({
@@ -632,7 +646,7 @@ function openSession(sessionManager: SessionManager) {
 			},
 			retire: () => {
 				// The screen companion belongs to the chat it was started in: leaving that chat ends it, recorded there.
-				if (session && companionSession === session.sessionId) {
+				if (!keepCompanion && session && companionSession === session.sessionId) {
 					session.sessionManager.appendCustomMessageEntry(COMPANION_RECORD, "Screen companion stopped: the chat was left.", true, { event: "stop", at: Date.now() });
 					send({ type: "companion", sessionId: companionSession, event: "stop" });
 					companionSession = null;
@@ -648,6 +662,8 @@ function openSession(sessionManager: SessionManager) {
 			},
 			install: (next) => {
 				session = next;
+				// A rebuilt chat can get a new id (one with no file yet); the companion follows the chat, not the id.
+				if (keepCompanion && companionSession !== null) companionSession = next.sessionId;
 				unsubscribe = next.subscribe((event) => {
 					send({ type: "event", event: wireEvent(event) });
 					onSessionEvent(event);
@@ -820,6 +836,28 @@ function latestSummaryCost(s: AgentSession) {
 	// The model it ran on: the chat's, as of the last reply before it.
 	const reply = branch.slice(0, at).findLast((e) => e.type === "message" && e.message?.role === "assistant")?.message;
 	return summaryCost(branch[at].usage, reply ? { provider: reply.provider, id: reply.model } : s.model);
+}
+
+/**
+ * The session entry each message of a projected chat was saved as. Forking and rewinding need that id: an ordinal
+ * over the transcript is wrong once a summary has hidden older turns, while fork points cover the whole file.
+ * Projected messages are the same objects in practice; the position is the fallback for a rebuilt state.
+ */
+function entryIdsByMessage(projected: any[], messages: any[]): WeakMap<object, string> {
+	const out = new WeakMap<object, string>();
+	let i = 0;
+	for (const entry of projected) {
+		for (const m of entry.messages ?? []) {
+			const id = entry.sourceEntry?.id as string | undefined;
+			if (id) {
+				if (m && typeof m === "object") out.set(m, id);
+				const at = messages[i];
+				if (at && typeof at === "object" && !out.has(at)) out.set(at, id);
+			}
+			i++;
+		}
+	}
+	return out;
 }
 
 /** Turn durations of the open chat, by the timestamp of each turn's last reply. */
@@ -1265,6 +1303,9 @@ async function prepareTurn(s: AgentSession, text: string, images: any[] | undefi
  * tells it to base on that result. Changes made after the evidence are checked again; a failure "fixed" by changing
  * the tests is not taken as a pass.
  */
+/** Runs that ended on an error, by chat and folder, for verifyExtension (it outlives a rebuild of the chat). */
+const verifyCarried = new Map<string, unknown>();
+
 function verifyExtension(cwd: string) {
 	type Phase = "work" | "fix" | "closing";
 	type Run = {
@@ -1285,8 +1326,25 @@ function verifyExtension(cwd: string) {
 	};
 	let st: Run | null = null;
 	const on = () => integrations.settings.verify !== false;
-	/** A run that ended on an error, kept for the host's own "Continue where you left off" (fallback, Try again). */
-	let carried: Run | null = null;
+	/**
+	 * A run that ended on an error, kept for the host's own "Continue where you left off" (fallback, Try again). Kept
+	 * outside this extension, per chat and folder: the open chat is rebuilt while idle (a setting, an MCP server, the
+	 * starter skills coming up after start), and a rebuild between the error and Try again used to lose it, so the
+	 * task's changes were then measured from the half-done state and never verified.
+	 */
+	const carriedKey = () => `${session?.sessionId ?? ""}\0${cwd}`;
+	const takeCarried = (): Run | null => {
+		const run = (verifyCarried.get(carriedKey()) as Run | undefined) ?? null;
+		verifyCarried.delete(carriedKey());
+		return run;
+	};
+	const keepCarried = (run: Run | null) => {
+		verifyCarried.delete(carriedKey());
+		if (!run) return;
+		verifyCarried.set(carriedKey(), run);
+		// Only the latest few chats can be continued; an old error is not worth keeping.
+		while (verifyCarried.size > 16) verifyCarried.delete(verifyCarried.keys().next().value!);
+	};
 	const WRITES = new Set(["write", "edit", "bash", "background_job"]);
 	return (pi: any) => {
 		pi.on("tool_call", (event: any) => {
@@ -1299,8 +1357,8 @@ function verifyExtension(cwd: string) {
 		pi.on("before_agent_start", async (event: any) => {
 			// The host continuing a run that failed (another model after an error, Try again) is the same task: the
 			// folder is measured from where that task began, not from the half-done state the error left.
+			const carried = takeCarried();
 			const resumed = typeof event.prompt === "string" && event.prompt.startsWith(CONTINUE_PREFIX) ? carried : null;
-			carried = null;
 			st = null;
 			if (!on()) return undefined;
 			if (resumed) {
@@ -1325,7 +1383,7 @@ function verifyExtension(cwd: string) {
 			const run = st;
 			if (!run || !on() || event.outcome !== "completed") {
 				// An error (not the user's Stop) may be continued by the host: the task's start is kept for that.
-				carried = run && event.outcome === "error" ? run : null;
+				keepCarried(run && event.outcome === "error" ? run : null);
 				st = null;
 				return undefined;
 			}
@@ -1709,12 +1767,16 @@ async function reopenSession() {
 	if (s.isStreaming) throw new Error("Wait for the agent to finish first");
 	const file = s.sessionFile;
 	const cwd = s.sessionManager.getCwd();
-	await openSession(file ? SessionManager.open(file, undefined, cwd) : SessionManager.create(cwd));
+	// A chat with no message yet has no file: pi's open() on that path makes a fresh session id (the path is kept),
+	// which would drop what is kept per chat (vision consent, the companion's link). The manager is reused instead.
+	const manager = file && existsSync(file) ? SessionManager.open(file, undefined, cwd) : s.sessionManager;
+	await openSession(manager, { keepCompanion: true });
 }
 
 /**
- * The guard for a server's background runs, which nobody is watching: risky commands and writes outside the project
- * are refused rather than asked about (guard.ts `deny_risky`). On the phone background runs have no guard, as before.
+ * The guard for a background run, which nobody is watching: risky commands, writes outside the project and writes to
+ * the agent's own state are refused rather than asked about (guard.ts `deny_risky`). This is used on the phone too:
+ * a scheduled or queued run has no one to answer a card there either (AGT-02/FUNC-B-04).
  */
 function unattendedGuard(cwd: string): Guard {
 	const g = new Guard({
@@ -1734,7 +1796,7 @@ async function backgroundSession(cwd: string): Promise<RunSession> {
 	const { session: bg } = await buildSession(SessionManager.create(cwd || workspace), {
 		interactive: false,
 		onLimit: (reason) => (error = reason),
-		unattended: server ? unattendedGuard(cwd || workspace) : undefined,
+		unattended: unattendedGuard(cwd || workspace),
 	});
 	bg.subscribe((e) => {
 		const m = (e as any).message;
@@ -1822,6 +1884,78 @@ async function providers() {
 
 const sessionsDir = () => resolve(agentDir, "sessions");
 const within = (path: string, dir: string) => path === dir || path.startsWith(dir + sep);
+
+/** The words around a hit, on one line, for the search result under a chat's title. */
+function snippetAround(text: string, needle: string, width = 140): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	const at = flat.toLowerCase().indexOf(needle.toLowerCase());
+	if (at < 0) return flat.slice(0, width);
+	const start = Math.max(0, at - Math.floor(width / 3));
+	const end = Math.min(flat.length, start + width);
+	return `${start > 0 ? "…" : ""}${flat.slice(start, end).trim()}${end < flat.length ? "…" : ""}`;
+}
+
+/**
+ * Chats whose messages mention [needle], read from this host's chat files only. One line of the transcript comes with
+ * each so the app can say why it matched; a file is never read whole into the answer. Async and bounded: the host keeps
+ * streaming while a search runs, and a large history cannot make every keystroke read the whole sessions folder.
+ */
+async function searchSessions(needle: string, limit = 60) {
+	const q = needle.trim().toLowerCase();
+	if (!q) return [];
+	const files: string[] = [];
+	const walk = async (dir: string, depth: number): Promise<void> => {
+		if (depth > 4 || files.length >= 5000) return;
+		let list;
+		try {
+			list = await readdirAsync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of list) {
+			if (files.length >= 5000) return;
+			const path = join(dir, e.name);
+			if (e.isDirectory()) await walk(path, depth + 1);
+			else if (e.isFile() && e.name.endsWith(".jsonl")) files.push(path);
+		}
+	};
+	await walk(sessionsDir(), 0);
+	const hits: { path: string; snippet: string; at: number }[] = [];
+	// Read at most this many bytes of chat files per search, so one keystroke cannot scan the whole sessions folder.
+	let budget = 64 * 1024 * 1024;
+	for (const path of files) {
+		let raw: string;
+		try {
+			// A huge chat is skipped rather than read whole while the person types.
+			const size = (await statAsync(path)).size;
+			if (size > 32 * 1024 * 1024 || size > budget) continue;
+			budget -= size;
+			raw = await readFileAsync(path, "utf8");
+		} catch {
+			continue;
+		}
+		let found: { snippet: string; at: number } | undefined;
+		for (const line of raw.split("\n")) {
+			if (!line.trim()) continue;
+			let entry: any;
+			try {
+				entry = JSON.parse(line);
+			} catch {
+				continue;
+			}
+			if (entry?.type !== "message" || (entry.message?.role !== "user" && entry.message?.role !== "assistant")) continue;
+			const text = messageText(entry.message);
+			if (!text.toLowerCase().includes(q)) continue;
+			found = { snippet: snippetAround(text, q), at: new Date(entry.timestamp ?? 0).getTime() };
+			break;
+		}
+		if (found) hits.push({ path, ...found });
+		if (budget <= 0) break;
+	}
+	// Newest first, so a cap keeps the chats the person is most likely looking for.
+	hits.sort((a, b) => b.at - a.at);
+	return hits.slice(0, limit).map(({ path, snippet }) => ({ path, snippet }));
+}
 
 /** Deletes chat files. The open chat is swapped for a fresh one first, in [cwd] or its own folder. */
 async function deleteSessions(paths: string[], cwd?: string) {
@@ -1943,9 +2077,10 @@ function backupTarget() {
 }
 
 function createBackup(includeWorkspace: boolean) {
-	// Secrets (provider keys, tokens) are left out on purpose: the agent side
-	// only ever lists sessions/skills/prompts/settings/runs, and key material
-	// lives in the encrypted griphub/ store, which is not listed here.
+	// This manual backup is a plain zip in shared Download (or workspace/backups): it is not encrypted, and anything
+	// that can read the file can read the chats and workspace files inside it. The encrypted store's key material is
+	// still left out, but that must not be read as "the backup is safe": say so in the result and as a notice, and
+	// point at the (encrypted) automatic backup for a file that leaves the phone.
 	const entries = [
 		...collectFiles(join(agentDir, "sessions"), agentDir),
 		...collectFiles(join(agentDir, "skills"), agentDir),
@@ -1966,9 +2101,31 @@ function createBackup(includeWorkspace: boolean) {
 			entries.push({ name: `workspace/${e.name}`, data: e.data });
 		}
 	}
+	// The restore reads with readZip's caps (entries and total size), so the backup is cut at the same caps: a zip
+	// this phone writes must always restore here. The agent's own files come first; what does not fit is counted.
+	const kept: typeof entries = [];
+	let total = 0;
+	let left = 0;
+	for (const e of entries) {
+		if (kept.length >= ZIP_MAX_ENTRIES || total + e.data.length > ZIP_MAX_TOTAL) {
+			left++;
+			continue;
+		}
+		kept.push(e);
+		total += e.data.length;
+	}
 	const path = backupTarget();
-	writeFileSync(path, writeZip(entries));
-	return { path, files: entries.length };
+	writeFileSync(path, writeZip(kept));
+	const warning =
+		"This manual backup is not encrypted: anyone who can read the zip can read the chats and files in it. Keep it private, or use an automatic backup.";
+	send({ type: "notice", message: warning });
+	if (left) {
+		send({
+			type: "notice",
+			message: `${left} file(s) were left out of this backup: it holds at most ${ZIP_MAX_ENTRIES} files and ${Math.round(ZIP_MAX_TOTAL / 1024 / 1024)} MB. Use an automatic backup for a larger workspace.`,
+		});
+	}
+	return { path, files: kept.length, skipped: left, plaintext: true, warning };
 }
 
 /**
@@ -2009,9 +2166,13 @@ function restoreLocalBackup(path: string) {
 			skipped++;
 			continue;
 		}
-		const target = join(base, rel);
+		const target = restoreTarget(base, rel);
+		if (!target) {
+			skipped++;
+			continue;
+		}
 		mkdirSync(dirname(target), { recursive: true });
-		writeFileSync(target, e.data);
+		writeRestoredFile(target, e.data);
 		restored++;
 	}
 	return { restored, skipped };
@@ -2195,6 +2356,25 @@ async function handle(cmd: Command): Promise<unknown> {
 		// Editing and forking the conversation.
 		case "fork_points":
 			return s.getUserMessagesForForking();
+		// The folder sent attachments are copied into. It is made and kept out of git's own exclude file, not a project
+		// file: copies sent with a message must never show as changes or be swept into a commit.
+		case "attachments_prepare": {
+			const dir = join(cwd, ".attachments");
+			mkdirSync(dir, { recursive: true });
+			try {
+				const rel = (await gitRun(["rev-parse", "--git-path", "info/exclude"], { cwd })).trim();
+				const file = resolve(cwd, rel);
+				const line = ".attachments/";
+				const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+				if (!before.split("\n").map((l) => l.trim()).includes(line)) {
+					mkdirSync(dirname(file), { recursive: true });
+					writeFileSync(file, `${before}${before && !before.endsWith("\n") ? "\n" : ""}${line}\n`);
+				}
+			} catch {
+				// Not a repository (or git refused): nothing tracks the folder there.
+			}
+			return { dir };
+		}
 		case "edit_message": {
 			// Moves back to just before that message; the text returns for editing.
 			const r = await s.navigateTree(cmd.entryId, {});
@@ -2497,6 +2677,9 @@ async function handle(cmd: Command): Promise<unknown> {
 				// What the user wrote, without a picture's reading (visiontranslate.ts).
 				firstMessage: typeof info.firstMessage === "string" ? stripReadings(info.firstMessage) : info.firstMessage,
 			}));
+		// Full-text chat search: the list filters titles on the phone; the words inside a chat are only here.
+		case "session_search":
+			return searchSessions(String(cmd.query ?? ""));
 		case "open_session":
 			if (s.sessionFile && resolve(cmd.path) === resolve(s.sessionFile)) return state();
 			assertIdle();
@@ -2523,13 +2706,23 @@ async function handle(cmd: Command): Promise<unknown> {
 		case "messages": {
 			// Each turn's last reply carries how long the turn took, when the chat kept it.
 			const times = turnTimes(s);
+			const entryIds = entryIdsByMessage(s.sessionManager.buildSessionProjection().entries as any[], s.messages as any[]);
 			return s.messages.map((m: any) => {
 				const out = withCost(m);
-				if (m.role === "compactionSummary") return { ...out, griphubCost: latestSummaryCost(s) };
+				const entryId = entryIds.get(m);
+				const withId = entryId ? { ...out, griphubEntryId: entryId } : out;
+				if (m.role === "compactionSummary") return { ...withId, griphubCost: latestSummaryCost(s) };
 				const ms = m.role === "assistant" ? times.get(m.timestamp) : undefined;
-				return ms === undefined ? out : { ...out, griphubTurnMs: ms };
+				return ms === undefined ? withId : { ...withId, griphubTurnMs: ms };
 			});
 		}
+		// The ids of the user messages the open chat shows, in order. The app fills them in for a message it heard live
+		// (message_start carries none): a rewind or fork then names the turn itself, not its place in the transcript.
+		case "user_entry_ids":
+			return s.sessionManager
+				.buildContextEntries()
+				.filter((e: any) => e.type === "message" && e.message?.role === "user")
+				.map((e: any) => e.id);
 		// Another chat, read from its file without opening it (Fitur 8): the app shows it read-only while the open chat
 		// works. Only chat files of this host; nothing about the open chat changes, so the one chat at work stays the
 		// one chat at work.
@@ -2544,6 +2737,8 @@ async function handle(cmd: Command): Promise<unknown> {
 				if (e.type === "custom" && e.customType === TURN_TIME && typeof e.data?.at === "number") times.set(e.data.at, e.data.ms);
 			}
 			const cwd = sm.getCwd();
+			const context = sm.buildSessionContext().messages as any[];
+			const entryIds = entryIdsByMessage(sm.buildSessionProjection().entries as any[], context);
 			return {
 				path,
 				sessionId: sm.getSessionId(),
@@ -2551,10 +2746,12 @@ async function handle(cmd: Command): Promise<unknown> {
 				cwd,
 				chatMode: modeOf(cwd, workspace),
 				// What the open chat would hold (session.messages): the built context also carries the system prompt.
-				messages: (sm.buildSessionContext().messages as any[]).filter((m) => m?.role !== "system").map((m) => {
+				messages: context.filter((m) => m?.role !== "system").map((m) => {
 					const out = withCost(m);
+					const entryId = entryIds.get(m);
+					const withId = entryId ? { ...out, griphubEntryId: entryId } : out;
 					const ms = m.role === "assistant" ? times.get(m.timestamp) : undefined;
-					return ms === undefined ? out : { ...out, griphubTurnMs: ms };
+					return ms === undefined ? withId : { ...withId, griphubTurnMs: ms };
 				}),
 			};
 		}
@@ -3075,6 +3272,63 @@ async function shutdown(code = 0) {
 const restartGate = new RestartGate({ isIdle, exit: () => void shutdown(0), pollMs: Number(process.env.GRIPHUB_RESTART_POLL_MS) || undefined });
 
 // ---------------------------------------------------------------------------
+// The store key: a handshake on stdin, never the environment (SEC-01)
+
+/**
+ * How long a phone host waits for the app's first record before starting without a key. The app writes it as soon as
+ * the process is up, well before `ready`; the wait is only a guard against a client that never sends one.
+ */
+const STORE_KEY_WAIT_MS = 5_000;
+
+let storeKeySeen = false;
+let storeKeyArrived: (() => void) | undefined;
+const storeKeyReady = new Promise<void>((resolve) => {
+	storeKeyArrived = resolve;
+});
+
+/**
+ * Handles `{"type":"store_key","key":"<64 hex>"}`, the first record the app sends. The key is taken here, before any
+ * store is read or any command is run, and is never logged: a bad record is reported without its value.
+ */
+function takeStoreKey(cmd: Record<string, any>): boolean {
+	if (cmd.type !== "store_key") return false;
+	const ok = initStoreKey(cmd.key);
+	storeKeySeen = true;
+	if (!ok) log("store key: the handshake did not carry a 64-hex key; starting without one.");
+	if (typeof cmd.id === "number") send({ type: "response", id: cmd.id, ok: true, data: { initialized: hasStoreKey() } });
+	storeKeyArrived?.();
+	return true;
+}
+
+/** Waits for the handshake, or gives up after STORE_KEY_WAIT_MS so a client without one still gets a host. */
+async function waitForStoreKey() {
+	if (storeKeySeen || hasStoreKey()) return;
+	await Promise.race([storeKeyReady, new Promise<void>((resolve) => void setTimeout(resolve, STORE_KEY_WAIT_MS).unref())]);
+	if (!hasStoreKey()) log("store key: none arrived over stdin; starting without one.");
+}
+
+/** Lines that came before the handshake and setup: commands wait here, the key does not. */
+const earlyLines: string[] = [];
+let earlyDone = false;
+
+function firstLine(line: string) {
+	try {
+		const cmd = JSON.parse(line);
+		if (cmd && typeof cmd === "object" && !Array.isArray(cmd) && takeStoreKey(cmd)) return;
+	} catch {
+		// Not JSON: the hub says so once commands are being read.
+	}
+	if (earlyDone) stdio?.receive(line);
+	else earlyLines.push(line);
+}
+
+/** After `ready`: answer what arrived while the host was starting, in order. */
+function releaseEarlyCommands() {
+	earlyDone = true;
+	for (const line of earlyLines.splice(0)) stdio?.receive(line);
+}
+
+// ---------------------------------------------------------------------------
 // Startup
 
 async function main() {
@@ -3104,6 +3358,27 @@ async function main() {
 	// would leave it behind, so it is swept here.
 	for (const f of readdirSync(stateDir)) {
 		if (/^restore-\d+\.zip$/.test(f)) rmSync(join(stateDir, f), { force: true });
+	}
+
+	// The store key comes first, before anything reads a secure store. On the phone the app sends it as the first
+	// protocol record (SEC-01: it must never sit in this process's environment, where the agent's own shells, same
+	// UID, could read it from /proc/<pid>/environ). A server daemon has no app to send one: its key is in
+	// ~/.griphub/env, and only this branch ever reads that variable.
+	if (server) {
+		initStoreKeyFromEnv();
+	} else {
+		// Never read on the phone, and never passed on: if a caller still put it here, it must not reach this host's
+		// shells either. The key only comes over stdin.
+		delete process.env.GRIPHUB_STORE_KEY;
+		// Read stdin from the first byte: the key is taken out of the stream, every other command waits for `ready`.
+		const lines = new LineBuffer();
+		process.stdin.setEncoding("utf8");
+		process.stdin.on("data", (chunk: string) => {
+			for (const line of lines.push(chunk)) firstLine(line);
+		});
+		// The app closed our stdin: it is done with us.
+		process.stdin.on("end", () => void shutdown(0));
+		await waitForStoreKey();
 	}
 
 	// Route every lookup through DNS-over-HTTPS (configurable in settings; a server defaults to its own resolver).
@@ -3311,15 +3586,9 @@ async function main() {
 		await listenOnSocket(hub, listenPath);
 		log(`listening on ${listenPath}`);
 	} else {
-		// Split on LF only; readline would also split on U+2028/U+2029.
-		const lines = new LineBuffer();
-		process.stdin.setEncoding("utf8");
-		process.stdin.on("data", (chunk: string) => {
-			for (const line of lines.push(chunk)) stdio?.receive(line);
-		});
-		// The app closed our stdin: it is done with us.
-		process.stdin.on("end", () => void shutdown(0));
 		hub.setReady(readyRecord);
+		// Commands that arrived while the host was starting (after the key) are answered now, in order.
+		releaseEarlyCommands();
 	}
 	// A server is watched for a filling disk; a phone's storage is the user's business (the `health` command still
 	// answers there).

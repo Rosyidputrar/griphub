@@ -15,8 +15,8 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { createReadStream, type Stats } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, isAbsolute, join, resolve } from "node:path";
@@ -42,6 +42,44 @@ interface Entry extends PreviewInfo {
 	server: Server;
 	timer?: NodeJS.Timeout;
 }
+
+/**
+ * What a preview page may reach. The page itself is arbitrary code the agent (or a project it cloned) wrote, and the
+ * server's address carries the secret token, so the page must not be able to send it anywhere: no external connect,
+ * form or base, and scripts, styles, fonts and images only from the page's own files and the public CDNs above.
+ */
+/**
+ * The public CDNs a generated page commonly loads from (the bundled web-app skill tells the agent to use CDN imports).
+ * Named hosts, not `https:`: a page allowed any origin could put the token in a script or image URL to a host its
+ * author reads the logs of. A CDN's request logs are not the page author's, so these do not carry the token anywhere.
+ */
+const CDN_CODE = [
+	"https://esm.sh",
+	"https://cdn.jsdelivr.net",
+	"https://unpkg.com",
+	"https://cdnjs.cloudflare.com",
+	"https://cdn.tailwindcss.com",
+	"https://cdn.skypack.dev",
+	"https://ga.jspm.io",
+].join(" ");
+const CDN_FONTS = "https://fonts.googleapis.com https://fonts.gstatic.com";
+const CDN_IMAGES = "https://images.unsplash.com https://picsum.photos https://fastly.picsum.photos https://placehold.co";
+
+const CSP = [
+	"default-src 'self'",
+	"base-uri 'none'",
+	"form-action 'none'",
+	"object-src 'none'",
+	"frame-ancestors 'none'",
+	`script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ${CDN_CODE}`,
+	`style-src 'self' 'unsafe-inline' data: ${CDN_CODE} ${CDN_FONTS}`,
+	`img-src 'self' data: blob: ${CDN_CODE} ${CDN_IMAGES}`,
+	`font-src 'self' data: ${CDN_CODE} ${CDN_FONTS}`,
+	"media-src 'self' data: blob:",
+	"worker-src 'self' blob:",
+	"child-src 'self' blob:",
+	"connect-src 'self'",
+].join("; ");
 
 const TYPES: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -148,7 +186,11 @@ export class Preview {
 			res.destroy();
 			return;
 		}
-		res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+		res.writeHead(status, {
+			"content-type": "text/plain; charset=utf-8",
+			"cache-control": "no-store",
+			"content-security-policy": CSP,
+		});
 		res.end(status === 404 ? "Not found" : status === 405 ? "Method not allowed" : "Error");
 	}
 
@@ -171,12 +213,12 @@ export class Preview {
 		if (rel.some((p) => p === ".." || p === "." || p.startsWith("."))) return this.fail(res, 404);
 
 		let real: string;
-		let s: Stats;
+		let before: Stats;
 		try {
 			real = await realpath(join(e.dir, ...rel));
 			if (!isInside(real, e.dir)) return this.fail(res, 404); // a link that leads out
-			s = await stat(real);
-			if (s.isDirectory()) {
+			before = await lstat(real);
+			if (before.isDirectory()) {
 				// Without the closing slash, relative links in the folder's page would resolve one level too high.
 				if (!path.endsWith("/")) {
 					res.writeHead(301, { location: `${path}/`, "cache-control": "no-store" });
@@ -184,22 +226,41 @@ export class Preview {
 				}
 				real = await realpath(join(real, "index.html"));
 				if (!isInside(real, e.dir)) return this.fail(res, 404);
-				s = await stat(real);
+				before = await lstat(real);
 			}
 		} catch {
 			return this.fail(res, 404);
 		}
-		if (!s.isFile()) return this.fail(res, 404);
+		if (!before.isFile()) return this.fail(res, 404);
+		// Open what was checked without following a link, then serve from that handle: a path swapped between
+		// realpath() and the open cannot be served, and the bytes are those of the inode whose size is announced.
+		let handle: Awaited<ReturnType<typeof open>> | undefined;
+		try {
+			handle = await open(real, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+			const st = await handle.stat();
+			if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino) {
+				await handle.close();
+				return this.fail(res, 404);
+			}
+			before = st;
+		} catch {
+			await handle?.close().catch(() => {});
+			return this.fail(res, 404);
+		}
 		res.writeHead(200, {
 			"content-type": TYPES[extname(real).toLowerCase()] ?? "application/octet-stream",
-			"content-length": s.size,
+			"content-length": before.size,
 			// The page is being edited while it is looked at.
 			"cache-control": "no-store",
+			"content-security-policy": CSP,
 			"x-content-type-options": "nosniff",
 			"referrer-policy": "no-referrer",
 		});
-		if (req.method === "HEAD") return void res.end();
-		const stream = createReadStream(real);
+		if (req.method === "HEAD") {
+			await handle.close();
+			return void res.end();
+		}
+		const stream = handle.createReadStream({ start: 0 });
 		stream.on("error", () => res.destroy());
 		res.on("close", () => stream.destroy());
 		stream.pipe(res);

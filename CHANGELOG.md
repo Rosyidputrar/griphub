@@ -13,7 +13,9 @@ Versi yang hanya berisi pemeliharaan (tes, proses build) ditandai begitu.
 
 ## Belum dirilis
 
-_Belum ada perubahan._
+### Ditingkatkan
+- **Halaman lisensi open-source di Pengaturan → Tentang.** Menampilkan lisensi paket Flutter yang dipakai, ditambah kredit runtime yang ikut dibundel: pi, paket Termux, Flutter/Dart, font Geist, Lucide, Simple Icons, dan ilustrasi Storyset.
+- **Kebijakan privasi menyebut pemeriksaan update.** Build GitHub menanyakan API rilis publik GitHub di awal, setiap beberapa jam, dan saat kamu menekan Periksa update; yang dikirim hanya versi aplikasi, bukan chat, file, atau akun. Build Google Play tidak memeriksa.
 
 ---
 

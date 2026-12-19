@@ -1,6 +1,7 @@
 // Serving a project's pages on the loopback for the app's preview (preview.ts). Ported from CoderRa's
 // agent/test/preview.test.ts (types stripped); the cases through the real host are in host-process.test.mjs.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
@@ -62,6 +63,45 @@ test("serves a folder on the loopback under a secret prefix, with the right type
 	// A page being edited is seen as it is now.
 	writeFileSync(join(site, "page.html"), "<p>changed</p>");
 	assert.equal((await get(port, `/${token}/page.html`)).body.toString(), "<p>changed</p>");
+});
+
+/** A response's CSP as directive -> value, for checking what a preview page may reach. */
+function csp(headers) {
+	const raw = headers["content-security-policy"];
+	assert.ok(raw, "every preview answer carries a CSP");
+	return Object.fromEntries(
+		raw
+			.split(";")
+			.map((part) => part.trim())
+			.filter(Boolean)
+			.map((part) => {
+				const [name, ...value] = part.split(/\s+/);
+				return [name, value.join(" ")];
+			}),
+	);
+}
+
+test("a preview page cannot send the token out: the CSP blocks external connect, forms and base, and names its CDNs", async (t) => {
+	const { site, preview } = setup(t);
+	const { port, token } = await preview.serve(site);
+	const page = csp((await get(port, `/${token}/`)).headers);
+	assert.equal(page["default-src"], "'self'");
+	assert.equal(page["connect-src"], "'self'", "fetch, XHR, WebSocket and sendBeacon stay on the preview's origin");
+	assert.equal(page["form-action"], "'none'");
+	assert.equal(page["base-uri"], "'none'");
+	assert.equal(page["object-src"], "'none'");
+	for (const d of ["script-src", "img-src", "style-src", "font-src", "media-src"]) {
+		assert.match(page[d], /'self'/, `${d} allows the preview's own files`);
+		// Only named public CDNs: never a scheme on its own (`https:`), a wildcard, or plain http.
+		assert.ok(!/(?:^|\s)https?:(?:\s|$)|\*|http:\/\//.test(page[d]), `${d} names no open origin: ${page[d]}`);
+	}
+	// Pages the agent writes from a CDN (the web-app skill's advice) load their scripts, styles and fonts.
+	assert.match(page["script-src"], /https:\/\/cdn\.jsdelivr\.net/);
+	assert.match(page["script-src"], /https:\/\/cdn\.tailwindcss\.com/);
+	assert.match(page["style-src"], /https:\/\/fonts\.googleapis\.com/);
+	assert.match(page["font-src"], /https:\/\/fonts\.gstatic\.com/);
+	// The error answers are not a page that can reach out either.
+	assert.equal(csp((await get(port, `/${token}/nope`)).headers)["connect-src"], "'self'");
 });
 
 test("a folder asked for without the slash is redirected, so its relative links resolve", async (t) => {
@@ -131,6 +171,18 @@ test("a big file arrives intact", async (t) => {
 	assert.equal(r.status, 200);
 	assert.equal(r.headers["content-type"], "application/octet-stream");
 	assert.ok(r.body.equals(big));
+});
+
+test("a named pipe is refused instead of hanging the request", async (t) => {
+	const { site, preview } = setup(t);
+	try {
+		execFileSync("mkfifo", [join(site, "pipe")]);
+	} catch {
+		t.skip("mkfifo is not available");
+		return;
+	}
+	const { port, token } = await preview.serve(site);
+	assert.equal((await get(port, `/${token}/pipe`)).status, 404);
 });
 
 test("only folders inside the allowed places can be served, and only real ones", async (t) => {

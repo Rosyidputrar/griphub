@@ -1,12 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:simple_icons/simple_icons.dart';
 
 import '../agent/agent_controller.dart';
 import '../agent/integrations.dart' show AppSettings;
+import '../agent/platform_channels.dart';
 import '../agent/pricing.dart';
 import '../agent/updater.dart';
 import 'accounts_screen.dart';
@@ -42,6 +45,42 @@ import 'companion_screen.dart';
 import 'panel_settings_screen.dart';
 import 'verify_settings_screen.dart';
 import 'vision_translator_screen.dart';
+
+/// The third-party components that ship inside the APK (node runtime, pi, assets). Package licenses from pub are
+/// added by Flutter itself; these are the ones no Dart package declares, so the licence page would otherwise miss
+/// them. Kept here with the licence row: this is the only UI this fix wave touches.
+const _bundledRuntimeLicenses = '''
+GripHub bundles the following components at build time. Each remains under its own license; the full texts are
+in the linked projects and in the package locks in the source repository.
+
+• pi — MIT — https://github.com/earendil-works/pi
+• Termux packages (Node.js, git, OpenSSH, proot and others) — GPL-2.0 and other licenses — https://github.com/termux/termux-packages
+• Flutter and Dart — BSD-3-Clause — https://flutter.dev
+• Geist and Geist Mono fonts — SIL Open Font License 1.1 — https://vercel.com/font
+• Lucide icons — ISC — https://lucide.dev
+• Simple Icons — CC0 1.0 — https://simpleicons.org
+• Storyset illustrations — free to use with attribution — https://storyset.com
+• Other Dart and Node packages — their own licenses, listed here and in agent/package-lock.json.
+''';
+
+bool _runtimeLicensesRegistered = false;
+
+/// The license page from About: Flutter's list of every pub package, plus the bundled runtime credit above.
+void _openLicenses(BuildContext context) {
+  if (!_runtimeLicensesRegistered) {
+    _runtimeLicensesRegistered = true;
+    LicenseRegistry.addLicense(() async* {
+      yield const LicenseEntryWithLineBreaks(['GripHub bundled runtime'], _bundledRuntimeLicenses);
+    });
+  }
+  final version = Updater.instance.currentVersion;
+  showLicensePage(
+    context: context,
+    applicationName: 'GripHub AI Agent',
+    applicationVersion: version.isEmpty ? null : 'v$version',
+    applicationLegalese: '© 2026 seseegy · GripHub is MIT licensed.',
+  );
+}
 
 /// The settings home: everything the agent can use, grouped.
 class SettingsHub extends StatefulWidget {
@@ -509,6 +548,7 @@ builder: (context, scroll) => Column(
                         : tr('{n} open without asking').replaceAll('{n}', '${look.trustedDomains.length}'),
                     onTap: () => _open(const TrustedDomainsScreen()),
                   ),
+                  const _NotificationRow(),
                   SettingsRow(
                     icon: LucideIcons.fingerprint,
                     color: const Color(0xFFE11D48),
@@ -621,6 +661,13 @@ builder: (context, scroll) => Column(
                     subtitle: tr('What changed in each version'),
                     onTap: () => openChangelog(context, Updater.instance.currentVersion),
                   ),
+                  SettingsRow(
+                    icon: LucideIcons.scale,
+                    color: p.muted,
+                    title: tr('Open-source licenses'),
+                    subtitle: tr('Third-party'),
+                    onTap: () => _openLicenses(context),
+                  ),
                   _InfoRow('Workspace', agent.info['workspace']?.toString() ?? '—'),
                   _InfoRow('Agent directory', agent.info['agentDir']?.toString() ?? '—'),
                   Padding(
@@ -669,6 +716,85 @@ extension on _SettingsHubState {
       trailing: attention ? Pill(tr('New'), color: p.accent, dot: true) : null,
       onTap: () =>
           showUpdateSheet(context, agent, check: u.phase == UpdatePhase.idle || u.phase == UpdatePhase.upToDate),
+    );
+  }
+}
+
+/// Settings row with the notification permission state (FUNC-C-06). Tap opens Android's page for this app's
+/// notifications, which is the only way back after the permission was declined.
+class _NotificationRow extends StatefulWidget {
+  const _NotificationRow();
+
+  @override
+  State<_NotificationRow> createState() => _NotificationRowState();
+}
+
+class _NotificationRowState extends State<_NotificationRow> with WidgetsBindingObserver {
+  static const _channel = PlatformChannels.agent;
+
+  bool? _enabled;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    bool? enabled;
+    try {
+      enabled = await _channel.invokeMethod<bool>('notificationsEnabled');
+    } on MissingPluginException {
+      enabled = null;
+    } on PlatformException {
+      enabled = null;
+    }
+    if (mounted) setState(() => _enabled = enabled);
+  }
+
+  Future<void> _open() async {
+    try {
+      await _channel.invokeMethod('notificationSettings');
+    } on MissingPluginException {
+      // A build without the phone side: nothing to open.
+    } on PlatformException {
+      // Android refused the intent; the status row still says what it knows.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final enabled = _enabled;
+    return SettingsRow(
+      icon: LucideIcons.bell,
+      color: const Color(0xFFF59E0B),
+      title: tr('Notifications'),
+      subtitle: switch (enabled) {
+        true => tr('Allowed: approvals, finished chats, tasks and updates'),
+        false => tr('Off: tap to allow them in Android settings'),
+        null => tr('Approvals, finished chats, tasks and updates'),
+      },
+      trailing: enabled == null
+          ? null
+          : Pill(
+              tr(enabled ? 'Allowed' : 'Off'),
+              color: enabled ? p.success : p.warning,
+              dot: true,
+            ),
+      onTap: _open,
     );
   }
 }

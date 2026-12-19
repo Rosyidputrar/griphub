@@ -40,7 +40,7 @@ class PrimaryButton extends StatelessWidget {
     final p = context.palette;
     final enabled = onPressed != null && !busy;
     return AnimatedOpacity(
-      duration: Motion.of(context, const Duration(milliseconds: 150)),
+      duration: Motion.of(context, Motion.fast),
       opacity: enabled ? 1 : 0.45,
       child: Material(
         color: p.text,
@@ -50,7 +50,7 @@ class PrimaryButton extends StatelessWidget {
           onTap: enabled ? onPressed : null,
           // 54 dp tall, and taller when a long label with large text needs a second line (it ran off the side).
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 54),
+            constraints: const BoxConstraints(minHeight: Sizes.buttonLarge),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Row(
@@ -88,11 +88,16 @@ class SurfaceCard extends StatelessWidget {
     this.padding = const EdgeInsets.all(18),
     this.onTap,
     this.highlight = false,
+    this.highlightColor,
   });
   final Widget child;
   final EdgeInsets padding;
   final VoidCallback? onTap;
   final bool highlight;
+
+  /// The border colour when [highlight] is set; the text colour (a selection) unless a warning or other state says
+  /// otherwise.
+  final Color? highlightColor;
 
   @override
   Widget build(BuildContext context) {
@@ -101,7 +106,7 @@ class SurfaceCard extends StatelessWidget {
       color: p.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(Radii.xl),
-        side: highlight ? BorderSide(color: p.text, width: 1.5) : BorderSide.none,
+        side: highlight ? BorderSide(color: highlightColor ?? p.text, width: 1.5) : BorderSide.none,
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -284,6 +289,9 @@ class IconTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final c = color ?? p.accent;
+    // A soft tile's glyph is the colour on a 14% tint of it. Bright brand colours (amber, orange, cyan) were
+    // 1.4-2.5:1 there; the glyph is darkened by lightness until it reads at 3:1 (WCAG for icons), same hue.
+    final soft = Color.alphaBlend(c.withValues(alpha: 0.14), p.bg);
     return Container(
       width: size,
       height: size,
@@ -293,7 +301,7 @@ class IconTile extends StatelessWidget {
         border: solid ? null : Border.all(color: c.withValues(alpha: 0.22)),
       ),
       alignment: Alignment.center,
-      child: Icon(icon, size: size * 0.5, color: solid ? onFill(c) : c),
+      child: Icon(icon, size: size * 0.5, color: solid ? onFill(c) : readableOn(c, soft, target: 3)),
     );
   }
 }
@@ -618,7 +626,7 @@ class BusyBar extends StatelessWidget {
 /// and a tap on the margin around it counts as a tap on it. Wrap it in the control's [Semantics], so a screen reader's
 /// box is the 48 dp too.
 class TapTarget extends StatelessWidget {
-  const TapTarget({super.key, required this.child, this.onTap, this.onLongPress, this.size = 48});
+  const TapTarget({super.key, required this.child, this.onTap, this.onLongPress, this.size = Sizes.touch});
   final Widget child;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -815,11 +823,17 @@ class ContentWidth extends StatelessWidget {
   final Widget child;
   final double max;
 
+  /// The left inset a [max]-wide column gets on a screen this wide. A floating button uses it to sit on the column.
+  static double insetFor(double width, {double max = 720}) => width.isFinite && width > max ? (width - max) / 2 : 0;
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) => box.maxWidth.isFinite && box.maxWidth > max
-        ? Padding(padding: EdgeInsets.symmetric(horizontal: (box.maxWidth - max) / 2), child: child)
-        : child,
+    builder: (context, box) {
+      // Always a Padding: switching between the child and a wrapper at 720 would recreate the scrollable and lose
+      // its position on a rotate/fold.
+      final inset = box.maxWidth.isFinite && box.maxWidth > max ? (box.maxWidth - max) / 2 : 0.0;
+      return Padding(padding: EdgeInsets.symmetric(horizontal: inset), child: child);
+    },
   );
 }
 

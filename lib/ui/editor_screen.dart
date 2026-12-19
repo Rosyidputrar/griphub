@@ -51,11 +51,44 @@ import 'theme.dart';
 /// Files bigger than this open read-only: the editor keeps every line in memory and re-highlights on edits.
 const _maxEditableBytes = 1536 * 1024;
 
+/// How much of a file too large to edit is read for the read-only view (never the whole file).
+const _headBytes = 16 * 1024;
+
+/// Whether [bytes] look like a binary file rather than text (FUNC-B-09). A NUL anywhere is conclusive; so is a UTF-16
+/// BOM (the editor only writes UTF-8). Otherwise a sample is checked for other control characters: text may carry a
+/// tab, a newline or an escape now and then, but a file where more than one byte in fifty is a control is not text.
+bool looksBinaryContent(List<int> bytes) {
+  if (bytes.isEmpty) return false;
+  if (bytes.length >= 2 &&
+      ((bytes[0] == 0xFF && bytes[1] == 0xFE) ||
+          (bytes[0] == 0xFE && bytes[1] == 0xFF))) {
+    return true;
+  }
+  if (bytes.contains(0)) return true;
+  final n = bytes.length < 65536 ? bytes.length : 65536;
+  var control = 0;
+  for (var i = 0; i < n; i++) {
+    final b = bytes[i];
+    if (b < 0x09 || (b > 0x0D && b < 0x20) || b == 0x7F) control++;
+  }
+  return control >= 4 && control * 50 > n;
+}
+
 /// A full code editor for one project file, so small fixes don't need a round trip through the agent.
 class EditorScreen extends StatefulWidget {
-  const EditorScreen({super.key, required this.agent, required this.path, this.line});
+  const EditorScreen({
+    super.key,
+    required this.agent,
+    required this.path,
+    this.line,
+    this.fs,
+  });
   final AgentController agent;
   final String path;
+
+  /// The file system to edit through; null uses the agent's own. FilesScreen passes its fenced LocalFs so a link
+  /// out of the folder it is browsing cannot be opened or saved either.
+  final AgentFs? fs;
 
   /// 1-based line to put the cursor on after opening.
   final int? line;
@@ -64,7 +97,8 @@ class EditorScreen extends StatefulWidget {
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
-class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver {
+class _EditorScreenState extends State<EditorScreen>
+    with WidgetsBindingObserver {
   final _controller = CodeLineEditingController();
   late final _find = CodeFindController(_controller);
   final _scroll = CodeScrollController();
@@ -72,6 +106,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   bool _loading = true;
   bool _binary = false;
+
+  /// The bytes are not valid UTF-8: shown read-only, never written back (that would replace them with U+FFFD).
+  bool _invalidUtf8 = false;
   bool _readOnly = false;
   bool _dirty = false;
   bool _saving = false;
@@ -79,6 +116,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   bool _canRedo = false;
   String? _error;
   String _saved = '';
+
+  /// The file started with a UTF-8 BOM; saving puts it back.
+  bool _bom = false;
 
   /// The file used CRLF line endings. The editor normalizes to LF, so the
   /// comparison baseline is normalized too — otherwise every CRLF file
@@ -93,8 +133,16 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   /// with this first.
   List<int>? _diskBytes;
 
+  /// The modification time of those bytes, given to the next write so the file system itself refuses the save if the
+  /// agent wrote the file between the check above and the write (the comparison alone is a TOCTOU window).
+  DateTime? _diskModified;
+
+  /// True when [_diskBytes] holds only the first [_headBytes] of a file too large to edit (read-only).
+  bool _headOnly = false;
+
   String get _name => widget.path.split('/').last;
-  String get _ext => _name.contains('.') ? _name.split('.').last.toLowerCase() : '';
+  String get _ext =>
+      _name.contains('.') ? _name.split('.').last.toLowerCase() : '';
   bool get _previewable => const {'html', 'htm', 'svg'}.contains(_ext);
 
   @override
@@ -107,13 +155,30 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   /// Back from another app or screen: an unedited buffer quietly follows the disk.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_dirty && !_loading && !_binary) _reloadIfChanged();
+    if (state == AppLifecycleState.resumed && !_dirty && !_loading && !_binary) {
+      _reloadIfChanged();
+    }
   }
 
-  /// This phone's files, or the server's (server_agent.md, phase 5).
-  AgentFs get _fs => widget.agent.fs;
+  /// This phone's files, or the server's (server_agent.md, phase 5); a caller that fences the browse passes its own.
+  AgentFs get _fs => widget.fs ?? widget.agent.fs;
 
   Future<bool> _changedOnDisk() async {
+    // A file over the editable limit was only read as a head; comparing stat facts avoids loading the whole file again
+    // just to see whether it changed.
+    if (_headOnly) {
+      try {
+        final s = await _fs.stat(widget.path);
+        if (!s.exists) return false;
+        return s.size != _size ||
+            (s.modified != null && _diskModified != null && s.modified!.millisecondsSinceEpoch != _diskModified!.millisecondsSinceEpoch);
+      } on FileSystemException {
+        return false;
+      } on AgentError catch (e) {
+        if (e.code == 'ENOENT') return false;
+        rethrow;
+      }
+    }
     final known = _diskBytes;
     if (known == null) return false;
     try {
@@ -138,6 +203,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Future<void> _reload() async {
+    if (!mounted) return;
     _controller.removeListener(_onChanged);
     setState(() {
       _loading = true;
@@ -157,30 +223,68 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Future<void> _load() async {
+    _binary = false;
+    _invalidUtf8 = false;
+    _bom = false;
+    _readOnly = false;
+    _headOnly = false;
+    _error = null;
     try {
-      final bytes = await _fs.read(widget.path);
-      _size = bytes.length;
+      // Find out how big it is before reading: a huge file must never be loaded whole.
+      final stat = await _fs.stat(widget.path);
+      if (!mounted) return;
+      if (stat.exists && stat.size > _fs.maxReadBytes) {
+        throw AgentError(
+          '$_name is too large to open (${_formatSize(stat.size)}).',
+          code: 'too_large',
+        );
+      }
+      final tooLarge = stat.exists && stat.size > _maxEditableBytes;
+      final bytes = tooLarge
+          ? await _fs.readHead(widget.path, _headBytes)
+          : await _fs.read(widget.path);
+      if (!mounted) return;
+      _size = stat.exists ? stat.size : bytes.length;
       _diskBytes = bytes;
-      final head = bytes.length > 8192 ? bytes.sublist(0, 8192) : bytes;
-      if (head.contains(0)) {
+      _headOnly = tooLarge;
+      _diskModified = stat.exists ? stat.modified : null;
+      if (looksBinaryContent(bytes)) {
         setState(() {
           _binary = true;
           _loading = false;
         });
         return;
       }
-      _readOnly = bytes.length > _maxEditableBytes;
-      final text = utf8.decode(bytes, allowMalformed: true);
+      _readOnly = tooLarge;
+      final String text;
+      if (!tooLarge && !isValidUtf8(bytes)) {
+        // Not UTF-8: show what can be read, but a save would rewrite it lossily. Read-only, no BOM handling.
+        _invalidUtf8 = true;
+        _readOnly = true;
+        text = decodeLenient(bytes);
+      } else {
+        // The head of a too-large file may end mid-character; it is read-only either way.
+        text = tooLarge ? decodeLenient(bytes) : utf8.decode(bytes);
+      }
+      // Dart's UTF-8 decoder drops a leading BOM, so remember it from the bytes and put it back on save.
+      _bom =
+          bytes.length >= 3 &&
+          bytes[0] == 0xEF &&
+          bytes[1] == 0xBB &&
+          bytes[2] == 0xBF;
       _crlf = text.contains('\r\n');
       // Match the editor's own normalization (it splits on \n after
       // collapsing \r\n and \r), or the file is dirty before any edit.
       _saved = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-      _controller.value = CodeLineEditingValue(codeLines: CodeLines.fromText(text));
+      _controller.value = CodeLineEditingValue(
+        codeLines: CodeLines.fromText(text),
+      );
       _controller.clearHistory();
       _controller.addListener(_onChanged);
       setState(() => _loading = false);
       _jumpToLine();
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = friendlyError(e);
         _loading = false;
@@ -194,7 +298,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final index = (line - 1).clamp(0, _controller.lineCount - 1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _controller.selection = CodeLineSelection.collapsed(index: index, offset: 0);
+      _controller.selection = CodeLineSelection.collapsed(
+        index: index,
+        offset: 0,
+      );
       _controller.makeCursorCenterIfInvisible();
     });
   }
@@ -202,7 +309,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void _onChanged() {
     // The editor also notifies while it is being built (CodeEditor.initState, e.g. when it comes back after a
     // reload); the state is updated after that frame then.
-    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _onChanged();
       });
@@ -227,7 +335,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       changed = await _changedOnDisk();
     } catch (e) {
       // The server cannot be reached: nothing is written, the edits stay.
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(friendlyError(e))));
+      }
       return false;
     }
     if (changed) {
@@ -243,9 +354,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     setState(() => _saving = true);
     try {
       final text = _controller.text;
-      final bytes = utf8.encode(_crlf ? text.replaceAll('\n', '\r\n') : text);
-      await _fs.write(widget.path, Uint8List.fromList(bytes));
+      final body = utf8.encode(_crlf ? text.replaceAll('\n', '\r\n') : text);
+      final bytes = _bom ? <int>[0xEF, 0xBB, 0xBF, ...body] : body;
+      final stat = await _write(Uint8List.fromList(bytes), overwrite: changed);
+      if (stat == null) return false;
       _diskBytes = bytes;
+      _diskModified = stat.modified;
       _saved = text;
       if (!mounted) return true;
       setState(() {
@@ -254,13 +368,40 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       });
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(tr('Saved')), duration: Duration(seconds: 1)));
+        ..showSnackBar(
+          SnackBar(content: Text(tr('Saved')), duration: Duration(seconds: 1)),
+        );
       return true;
     } catch (e) {
       if (!mounted) return false;
       setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyError(e))));
       return false;
+    }
+  }
+
+  /// Writes [bytes] only while the file is still the one that was read. [overwrite] is set once the user chose to
+  /// replace the agent's changes. If the file changes between [_changedOnDisk] and this write, the file system refuses
+  /// it ([FsConflictException]) and the user is asked again instead of the agent's write being lost silently.
+  Future<FsStat?> _write(Uint8List bytes, {required bool overwrite}) async {
+    if (overwrite) return _fs.write(widget.path, bytes);
+    try {
+      return await _fs.write(widget.path, bytes, expectModified: _diskModified);
+    } on FsConflictException {
+      if (!mounted) return null;
+      // Deleted (or moved away) rather than changed: saving recreates it, as it always has (the edits are what the
+      // user asked to keep). A file that is still there but changed asks instead of replacing the agent's write.
+      if (!await _fs.exists(widget.path)) return _fs.write(widget.path, bytes);
+      setState(() => _saving = false);
+      final choice = await _confirmOverwrite();
+      if (choice == 'reload') {
+        await _reload();
+        return null;
+      }
+      if (choice != 'overwrite' || !mounted) return null;
+      setState(() => _saving = true);
+      return _fs.write(widget.path, bytes);
     }
   }
 
@@ -273,37 +414,54 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) => AlertDialog(
           // On a server "disk" would read as this phone's.
-          title: Text(_fs.isLocal ? tr('File changed on disk') : tr('File changed on the server')),
+          title: Text(
+            _fs.isLocal
+                ? tr('File changed on disk')
+                : tr('File changed on the server'),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                tr('{name} was changed outside the editor, probably by the agent. Overwrite replaces those changes with yours; Reload drops your edits and shows the new file.')
-                    .replaceAll('{name}', _name),
+                tr(
+                  '{name} was changed outside the editor, probably by the agent. Overwrite replaces those changes with yours; Reload drops your edits and shows the new file.',
+                ).replaceAll('{name}', _name),
               ),
               const SizedBox(height: 8),
               TextButton.icon(
                 style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                icon: Icon(copied ? LucideIcons.check : LucideIcons.copy, size: 16),
+                icon: Icon(
+                  copied ? LucideIcons.check : LucideIcons.copy,
+                  size: 16,
+                ),
                 label: Text(copied ? tr('Copied') : tr('Copy my edits')),
                 onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: _controller.text));
+                  await Clipboard.setData(
+                    ClipboardData(text: _controller.text),
+                  );
                   setDialog(() => copied = true);
                 },
               ),
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Cancel'))),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(tr('Cancel')),
+            ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'reload'),
-              style: TextButton.styleFrom(foregroundColor: context.palette.danger),
+              style: TextButton.styleFrom(
+                foregroundColor: context.palette.danger,
+              ),
               child: Text(tr('Reload')),
             ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'overwrite'),
-              style: TextButton.styleFrom(foregroundColor: context.palette.danger),
+              style: TextButton.styleFrom(
+                foregroundColor: context.palette.danger,
+              ),
               child: Text(tr('Overwrite')),
             ),
           ],
@@ -319,13 +477,21 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         title: Text(tr('Unsaved changes')),
         content: Text('${tr('Save changes before leaving?')} ($_name)'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Cancel'))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('Cancel')),
+          ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, 'discard'),
-            style: TextButton.styleFrom(foregroundColor: context.palette.danger),
+            style: TextButton.styleFrom(
+              foregroundColor: context.palette.danger,
+            ),
             child: Text(tr('Discard')),
           ),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'save'), child: Text(tr('Save'))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'save'),
+            child: Text(tr('Save')),
+          ),
         ],
       ),
     );
@@ -348,13 +514,20 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   /// The text as it stands in the editor (saved or not), with its pictures and styles from next to the file: on this
   /// phone by path, on a server through the server.
-  void _preview() =>
-      openTextPreview(context, widget.agent, title: _name, path: widget.path, source: () => _controller.text);
+  void _preview() => openTextPreview(
+    context,
+    widget.agent,
+    fs: _fs,
+    title: _name,
+    path: widget.path,
+    source: () => _controller.text,
+  );
 
   Future<void> _copyAll() async {
     await Clipboard.setData(ClipboardData(text: _controller.text));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Copied'))));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(tr('Copied'))));
   }
 
   @override
@@ -362,6 +535,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final p = context.palette;
     final t = Theme.of(context).textTheme;
     final ready = !_loading && !_binary && _error == null;
+    // Five icons plus the back button need about 300 dp of chrome; the name needs ~83 dp at 1x, growing with the
+    // text scale. Below that the less-used actions move into the menu instead of squeezing the title.
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final roomy = MediaQuery.sizeOf(context).width >= 300 + 83 * scale;
     // Back closes the find bar first, then asks about unsaved changes, then leaves.
     return ValueListenableBuilder<CodeFindValue?>(
       valueListenable: _find,
@@ -382,7 +559,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
             if (_dirty) _save();
           },
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true): _toggleFind,
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+              _toggleFind,
         },
         child: Scaffold(
           backgroundColor: p.bg,
@@ -407,21 +585,30 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                       Container(
                         width: 7,
                         height: 7,
-                        decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle),
+                        decoration: BoxDecoration(
+                          color: p.accent,
+                          shape: BoxShape.circle,
+                        ),
                       ),
                     ],
-                    if (_readOnly) ...[const SizedBox(width: 6), Icon(LucideIcons.lock, size: 13, color: p.muted)],
+                    if (_readOnly) ...[
+                      const SizedBox(width: 6),
+                      Icon(LucideIcons.lock, size: 13, color: p.muted),
+                    ],
                   ],
                 ),
                 Text(
                   _location,
                   overflow: TextOverflow.ellipsis,
-                  style: t.labelSmall?.copyWith(fontFamily: mono, color: p.muted),
+                  style: t.labelSmall?.copyWith(
+                    fontFamily: mono,
+                    color: p.muted,
+                  ),
                 ),
               ],
             ),
             actions: [
-              if (ready && !_readOnly) ...[
+              if (ready && !_readOnly && roomy) ...[
                 IconButton(
                   tooltip: tr('Undo'),
                   icon: const Icon(LucideIcons.undo2, size: 20),
@@ -433,25 +620,54 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                   onPressed: _canRedo ? _controller.redo : null,
                 ),
               ],
-              if (ready)
-                IconButton(tooltip: tr('Find'), icon: const Icon(LucideIcons.search, size: 20), onPressed: _toggleFind),
+              if (ready && roomy)
+                IconButton(
+                  tooltip: tr('Find'),
+                  icon: const Icon(LucideIcons.search, size: 20),
+                  onPressed: _toggleFind,
+                ),
               if (ready && !_readOnly)
                 IconButton(
                   tooltip: tr('Save'),
                   icon: _saving
                       ? const BusySpinner(size: 18)
-                      : Icon(LucideIcons.save, size: 20, color: _dirty ? p.accent : null),
+                      : Icon(
+                          LucideIcons.save,
+                          size: 20,
+                          color: _dirty ? p.accent : null,
+                        ),
                   onPressed: _dirty && !_saving ? _save : null,
                 ),
               if (ready)
                 PopupMenuButton<String>(
                   icon: const Icon(LucideIcons.ellipsisVertical, size: 20),
                   onSelected: (v) {
+                    if (v == 'undo') _controller.undo();
+                    if (v == 'redo') _controller.redo();
+                    if (v == 'find') _toggleFind();
                     if (v == 'preview') _preview();
                     if (v == 'copy') _copyAll();
                   },
                   itemBuilder: (_) => [
-                    if (_previewable) PopupMenuItem(value: 'preview', child: Text(tr('Preview'))),
+                    if (!roomy && !_readOnly) ...[
+                      PopupMenuItem(
+                        value: 'undo',
+                        enabled: _canUndo,
+                        child: Text(tr('Undo')),
+                      ),
+                      PopupMenuItem(
+                        value: 'redo',
+                        enabled: _canRedo,
+                        child: Text(tr('Redo')),
+                      ),
+                    ],
+                    if (!roomy)
+                      PopupMenuItem(value: 'find', child: Text(tr('Find'))),
+                    if (_previewable)
+                      PopupMenuItem(
+                        value: 'preview',
+                        child: Text(tr('Preview')),
+                      ),
                     PopupMenuItem(value: 'copy', child: Text(tr('Copy all'))),
                   ],
                 ),
@@ -476,7 +692,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   String get _relativePath {
     final cwd = widget.agent.cwd;
-    if (cwd.isNotEmpty && widget.path.startsWith('$cwd/')) return widget.path.substring(cwd.length + 1);
+    if (cwd.isNotEmpty && widget.path.startsWith('$cwd/')) {
+      return widget.path.substring(cwd.length + 1);
+    }
     return widget.path;
   }
 
@@ -507,7 +725,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               const SizedBox(height: 16),
               Text(tr('Binary file'), style: t.titleMedium),
               const SizedBox(height: 4),
-              Text('${_formatSize(_size)} · ${tr("can't be shown as text")}', style: t.bodySmall?.copyWith(color: p.muted)),
+              Text(
+                '${_formatSize(_size)} · ${tr("can't be shown as text")}',
+                style: t.bodySmall?.copyWith(color: p.muted),
+              ),
             ],
           ),
         ),
@@ -527,7 +748,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    tr('Large file ({size}), opened read-only.').replaceAll('{size}', _formatSize(_size)),
+                    _invalidUtf8
+                        ? tr(
+                            'Not UTF-8 text; opened read-only, saving is disabled.',
+                          )
+                        : tr('Large file ({size}), opened read-only.')
+                              .replaceAll('{size}', _formatSize(_size)),
                     style: t.bodySmall?.copyWith(color: p.muted),
                   ),
                 ),
@@ -563,15 +789,36 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                 DefaultCodeLineNumber(
                   controller: editing,
                   notifier: notifier,
-                  textStyle: TextStyle(fontFamily: mono, fontSize: 12, height: 1.5 * 13 / 12, color: p.faint),
-                  focusedTextStyle: TextStyle(fontFamily: mono, fontSize: 12, height: 1.5 * 13 / 12, color: p.text),
+                  textStyle: TextStyle(
+                    fontFamily: mono,
+                    fontSize: 12,
+                    height: 1.5 * 13 / 12,
+                    color: p.faint,
+                  ),
+                  focusedTextStyle: TextStyle(
+                    fontFamily: mono,
+                    fontSize: 12,
+                    height: 1.5 * 13 / 12,
+                    color: p.text,
+                  ),
                 ),
-                DefaultCodeChunkIndicator(width: 16, controller: chunk, notifier: notifier),
+                DefaultCodeChunkIndicator(
+                  width: 16,
+                  controller: chunk,
+                  notifier: notifier,
+                ),
               ],
             ),
             leadingDivider: Container(width: 1, color: p.border),
-            findBuilder: (context, controller, readOnly) => _FindBar(controller: controller, readOnly: readOnly),
-            toolbarController: MobileSelectionToolbarController(builder: _toolbar),
+            findBuilder: (context, controller, readOnly) => _FindBar(
+              controller: controller,
+              readOnly: readOnly,
+              narrow:
+                  MediaQuery.sizeOf(context).width < 500 || MediaQuery.textScalerOf(context).scale(1) >= 1.2,
+            ),
+            toolbarController: MobileSelectionToolbarController(
+              builder: _toolbar,
+            ),
           ),
         ),
       ],
@@ -624,17 +871,27 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
 /// Compact find / replace strip docked above the code, styled with the app palette.
 class _FindBar extends StatelessWidget implements PreferredSizeWidget {
-  const _FindBar({required this.controller, required this.readOnly});
+  const _FindBar({
+    required this.controller,
+    required this.readOnly,
+    required this.narrow,
+  });
   final CodeFindController controller;
   final bool readOnly;
 
-  static const _row = 44.0;
+  /// A phone narrower than 360 dp: the field and the buttons get a row each, so nothing is squeezed.
+  final bool narrow;
+
+  static const _row = 48.0;
 
   @override
   Size get preferredSize {
     final v = controller.value;
     if (v == null) return Size.zero;
-    return Size(double.infinity, (v.replaceMode ? _row * 2 : _row) + 1);
+    return Size(
+      double.infinity,
+      (narrow ? _row * 2 : _row) + (v.replaceMode ? _row : 0) + 1,
+    );
   }
 
   @override
@@ -646,6 +903,91 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
     final result = v.result == null
         ? (v.option.pattern.isEmpty ? '' : '0/0')
         : '${v.result!.index + 1}/${v.result!.matches.length}';
+    final replaceToggle = readOnly
+        ? const SizedBox(width: 8)
+        : _icon(
+            v.replaceMode ? LucideIcons.chevronDown : LucideIcons.chevronRight,
+            tr('Replace'),
+            controller.toggleMode,
+            p.muted,
+          );
+    final findField = _field(
+      context,
+      controller.findInputController,
+      controller.findInputFocusNode,
+      tr('Find'),
+    );
+    final toggles = [
+      _toggle(
+        context,
+        'Aa',
+        tr('Match case'),
+        v.option.caseSensitive,
+        controller.toggleCaseSensitive,
+        narrow,
+      ),
+      _toggle(
+        context,
+        '.*',
+        tr('Regular expression'),
+        v.option.regex,
+        controller.toggleRegex,
+        narrow,
+      ),
+    ];
+    final counter = SizedBox(
+      width: 44,
+      child: Text(
+        result,
+        textAlign: TextAlign.center,
+        style: t.labelSmall?.copyWith(color: p.muted, fontFamily: mono),
+      ),
+    );
+    final previous = _icon(
+      LucideIcons.chevronUp,
+      tr('Previous'),
+      v.result == null ? null : controller.previousMatch,
+      p.text,
+    );
+    final next = _icon(
+      LucideIcons.chevronDown,
+      tr('Next'),
+      v.result == null ? null : controller.nextMatch,
+      p.text,
+    );
+    final close = _icon(LucideIcons.x, tr('Close'), controller.close, p.text);
+    final firstRow = SizedBox(
+      height: _row,
+      child: Row(
+        children: [
+          replaceToggle,
+          Expanded(child: findField),
+          if (!narrow) ...[
+            ...toggles,
+            counter,
+            previous,
+            next,
+            close,
+          ] else
+            close,
+        ],
+      ),
+    );
+    final buttonsRow = narrow
+        ? SizedBox(
+            height: _row,
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                ...toggles,
+                const Spacer(),
+                counter,
+                previous,
+                next,
+              ],
+            ),
+          )
+        : null;
     return Container(
       decoration: BoxDecoration(
         color: p.surface,
@@ -653,54 +995,31 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
       ),
       child: Column(
         children: [
-          SizedBox(
-            height: _row,
-            child: Row(
-              children: [
-                if (!readOnly)
-                  _icon(
-                    v.replaceMode ? LucideIcons.chevronDown : LucideIcons.chevronRight,
-                    'Replace',
-                    controller.toggleMode,
-                    p.muted,
-                  )
-                else
-                  const SizedBox(width: 8),
-                Expanded(child: _field(context, controller.findInputController, controller.findInputFocusNode, 'Find')),
-                _toggle(context, 'Aa', v.option.caseSensitive, controller.toggleCaseSensitive),
-                _toggle(context, '.*', v.option.regex, controller.toggleRegex),
-                SizedBox(
-                  width: 44,
-                  child: Text(
-                    result,
-                    textAlign: TextAlign.center,
-                    style: t.labelSmall?.copyWith(color: p.muted, fontFamily: mono),
-                  ),
-                ),
-                _icon(LucideIcons.chevronUp, 'Previous', v.result == null ? null : controller.previousMatch, p.text),
-                _icon(LucideIcons.chevronDown, 'Next', v.result == null ? null : controller.nextMatch, p.text),
-                _icon(LucideIcons.x, 'Close', controller.close, p.text),
-              ],
-            ),
-          ),
+          firstRow,
+          ?buttonsRow,
           if (v.replaceMode)
             SizedBox(
               height: _row,
               child: Row(
                 children: [
-                  const SizedBox(width: 40),
+                  const SizedBox(width: 48),
                   Expanded(
                     child: _field(
                       context,
                       controller.replaceInputController,
                       controller.replaceInputFocusNode,
-                      'Replace',
+                      tr('Replace'),
                     ),
                   ),
-                  _icon(LucideIcons.replace, 'Replace', v.result == null ? null : controller.replaceMatch, p.text),
+                  _icon(
+                    LucideIcons.replace,
+                    tr('Replace'),
+                    v.result == null ? null : controller.replaceMatch,
+                    p.text,
+                  ),
                   _icon(
                     LucideIcons.replaceAll,
-                    'Replace all',
+                    tr('Replace all'),
                     v.result == null ? null : controller.replaceAllMatches,
                     p.text,
                   ),
@@ -713,10 +1032,15 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
     );
   }
 
-  Widget _field(BuildContext context, TextEditingController c, FocusNode f, String hint) {
+  Widget _field(
+    BuildContext context,
+    TextEditingController c,
+    FocusNode f,
+    String hint,
+  ) {
     final p = context.palette;
     return SizedBox(
-      height: 34,
+      height: _row,
       child: TextField(
         controller: c,
         focusNode: f,
@@ -727,34 +1051,70 @@ class _FindBar extends StatelessWidget implements PreferredSizeWidget {
           isDense: true,
           filled: true,
           fillColor: p.bg,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.sm), borderSide: BorderSide.none),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 9,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(Radii.sm),
+            borderSide: BorderSide.none,
+          ),
         ),
       ),
     );
   }
 
-  Widget _toggle(BuildContext context, String label, bool on, VoidCallback onTap) {
+  Widget _toggle(
+    BuildContext context,
+    String label,
+    String semanticsLabel,
+    bool on,
+    VoidCallback onTap,
+    bool narrow,
+  ) {
     final p = context.palette;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(Radii.sm),
-      child: Container(
-        margin: const EdgeInsets.only(left: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        decoration: BoxDecoration(
-          color: on ? p.accent.withValues(alpha: 0.15) : null,
-          borderRadius: BorderRadius.circular(Radii.sm),
+    final chip = Container(
+      margin: const EdgeInsets.only(left: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: on ? p.accent.withValues(alpha: 0.15) : null,
+        borderRadius: BorderRadius.circular(Radii.sm),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontFamily: mono,
+          fontSize: 12,
+          color: on ? p.accent : p.muted,
+          fontWeight: FontWeight.w600,
         ),
-        child: Text(
-          label,
-          style: TextStyle(fontFamily: mono, fontSize: 12, color: on ? p.accent : p.muted, fontWeight: FontWeight.w600),
+      ),
+    );
+    return Semantics(
+      button: true,
+      toggled: on,
+      focusable: true,
+      label: semanticsLabel,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: SizedBox(
+        width: 48,
+        height: 48,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(Radii.sm),
+          child: Center(child: chip),
         ),
       ),
     );
   }
 
-  Widget _icon(IconData icon, String tooltip, VoidCallback? onTap, Color color) {
+  Widget _icon(
+    IconData icon,
+    String tooltip,
+    VoidCallback? onTap,
+    Color color,
+  ) {
     return IconButton(
       tooltip: tooltip,
       iconSize: 18,
@@ -813,7 +1173,12 @@ Mode? _languageFor(String ext, String name) {
   };
 }
 
-CodeHighlightTheme? _highlightTheme(String ext, String name, bool dark, Palette p) {
+CodeHighlightTheme? _highlightTheme(
+  String ext,
+  String name,
+  bool dark,
+  Palette p,
+) {
   final mode = _languageFor(ext, name);
   if (mode == null) return null;
   return CodeHighlightTheme(

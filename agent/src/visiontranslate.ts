@@ -19,8 +19,6 @@ import { candidates, type ModelMeta, requestCost } from "./modelcaps.js";
 import { bandOf, priceBands } from "./smartrouter.js";
 import { atomicWrite } from "./state.js";
 
-export type VisionMode = "auto" | "ask" | "off";
-
 /** Whether the chat's model reads pictures itself, by the metadata (vision stated true). Unknown counts as no. */
 export function readsImages(m: Pick<ModelMeta, "vision"> | undefined): boolean {
 	return m?.vision === true;

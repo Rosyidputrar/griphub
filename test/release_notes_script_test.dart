@@ -97,6 +97,25 @@ void main() {
     }
   }, skip: !python);
 
+  test('the English copy next to it gets the same version, in English, or neither file changes', () {
+    final en = File('${dir.path}/CHANGELOG.en.md')
+      ..writeAsStringSync('# GripHub changelog\n\n---\n\n## Unreleased\n\n### New\n- **One new thing.**\n\n---\n\n'
+          '## v1.0.119 (1 November 2026)\n\n### New\n- The old one.\n');
+    final r = _run(['stamp', '--version', '1.0.130', '--date', '2026-11-03', ...files()]);
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+    final text = en.readAsStringSync();
+    expect(text, contains('## Unreleased\n\n_Nothing yet._\n\n---\n\n## v1.0.130 (3 November 2026)\n\n### New\n- **One new thing.**'));
+    expect(parseChangelog(text).map((x) => x.version), parseChangelog(cl.readAsStringSync()).map((x) => x.version));
+
+    // A copy the script cannot read stops both: the two never list different versions.
+    cl.writeAsStringSync(_changelog);
+    en.writeAsStringSync('# GripHub changelog\n\nno unreleased section\n');
+    final bad = _run(['stamp', '--version', '1.0.131', '--date', '2026-11-04', ...files()]);
+    expect(bad.exitCode, isNot(0));
+    expect('${bad.stderr}', contains('CHANGELOG.en.md'));
+    expect(cl.readAsStringSync(), _changelog, reason: 'the Indonesian one is not versioned alone');
+  }, skip: !python);
+
   test('the release notes: has-notes while there are entries; reset keeps the comment and empties the rest', () {
     expect(_run(['has-notes', ...files()]).exitCode, 0);
     expect(_run(['reset', ...files()]).exitCode, 0);

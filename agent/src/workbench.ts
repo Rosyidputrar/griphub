@@ -547,25 +547,63 @@ export function writeZip(entries: { name: string; data: Buffer }[]): Buffer {
 	return Buffer.concat([...locals, cd, end]);
 }
 
-export function readZip(buf: Buffer): { name: string; data: Buffer }[] {
+/** Caps for a zip this app reads: a user-chosen restore must never be a way to run the host out of memory. */
+export const ZIP_MAX_ENTRIES = 20_000;
+export const ZIP_MAX_ENTRY = 256 * 1024 * 1024;
+export const ZIP_MAX_TOTAL = 1024 * 1024 * 1024;
+
+export function readZip(
+	buf: Buffer,
+	limits: { entries?: number; entry?: number; total?: number } = {},
+): { name: string; data: Buffer }[] {
+	const maxEntries = limits.entries ?? ZIP_MAX_ENTRIES;
+	const maxEntry = limits.entry ?? ZIP_MAX_ENTRY;
+	const maxTotal = limits.total ?? ZIP_MAX_TOTAL;
 	const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-	if (eocd < 0) throw new Error("Not a zip file");
+	if (eocd < 0 || eocd + 22 > buf.length) throw new Error("Not a zip file");
 	const count = buf.readUInt16LE(eocd + 10);
+	const cdSize = buf.readUInt32LE(eocd + 12);
 	let p = buf.readUInt32LE(eocd + 16);
+	if (count > maxEntries) throw new Error(`Zip has too many entries (${count})`);
+	if (p > buf.length || p + cdSize > buf.length) throw new Error("Zip central directory is out of bounds");
 	const out: { name: string; data: Buffer }[] = [];
+	let total = 0;
 	for (let i = 0; i < count; i++) {
+		// Every offset and length below comes from the file itself: check it against the buffer before reading it.
+		if (p + 46 > buf.length) throw new Error("Zip entry header is out of bounds");
+		if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error("Bad zip central directory");
 		const method = buf.readUInt16LE(p + 10);
 		const size = buf.readUInt32LE(p + 20);
 		const nameLen = buf.readUInt16LE(p + 28);
 		const extra = buf.readUInt16LE(p + 30);
 		const comment = buf.readUInt16LE(p + 32);
 		const local = buf.readUInt32LE(p + 42);
+		if (p + 46 + nameLen + extra + comment > buf.length) throw new Error("Zip entry name runs past the buffer");
 		const name = buf.subarray(p + 46, p + 46 + nameLen).toString("utf8");
+		if (local + 30 > buf.length) throw new Error("Zip local header is out of bounds");
 		const lNameLen = buf.readUInt16LE(local + 26);
 		const lExtra = buf.readUInt16LE(local + 28);
 		const start = local + 30 + lNameLen + lExtra;
-		const raw = buf.subarray(start, start + size);
-		if (!name.endsWith("/")) out.push({ name, data: method === 8 ? inflateRawSync(raw) : Buffer.from(raw) });
+		if (start > buf.length || start + size > buf.length) throw new Error("Zip entry data is out of bounds");
+		if (!name.endsWith("/")) {
+			if (method !== 0 && method !== 8) throw new Error(`Unsupported zip compression: ${name}`);
+			if (size > maxEntry) throw new Error(`Zip entry is too large: ${name}`);
+			const raw = buf.subarray(start, start + size);
+			let data: Buffer;
+			if (method === 8) {
+				try {
+					data = raw.length === 0 ? Buffer.alloc(0) : inflateRawSync(raw, { maxOutputLength: maxEntry });
+				} catch {
+					throw new Error(`Zip entry is too large or damaged: ${name}`);
+				}
+			} else {
+				data = Buffer.from(raw);
+			}
+			if (data.length > maxEntry) throw new Error(`Zip entry is too large: ${name}`);
+			total += data.length;
+			if (total > maxTotal) throw new Error("Zip is too large");
+			out.push({ name, data });
+		}
 		p += 46 + nameLen + extra + comment;
 	}
 	return out;

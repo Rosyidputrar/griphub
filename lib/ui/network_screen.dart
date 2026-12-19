@@ -86,7 +86,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                 ),
             ],
           ),
-          body: s == null
+          body: ContentWidth(child: s == null
               ? const Center(child: BusySpinner(size: 20))
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
@@ -185,12 +185,11 @@ class _NetworkScreenState extends State<NetworkScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(tr('Built in, no key needed'), style: text.titleSmall),
+                                Text(tr('No-key fallback'), style: text.titleSmall),
                                 const SizedBox(height: 2),
                                 Text(
                                   tr(
-                                    'The agent has web_search and web_fetch tools. GripHub search below runs first '
-                                    'with the search models below, then the keys below, then DuckDuckGo.',
+                                    'The agent has web_search and web_fetch tools. GripHub search and the keys below run first; only when none of them is configured does search fall back to DuckDuckGo or Brave without a key.',
                                   ),
                                   style: text.bodySmall,
                                 ),
@@ -339,7 +338,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                       onSaved: (v) => _save({'anthropicSearchModel': v}),
                     ),
                   ],
-                ),
+                )),
         );
       },
     );

@@ -17,6 +17,13 @@ class Drafts {
   static String root = '/data/data/id.griphub.agent/files';
   static const _max = 50;
 
+  /// The largest drafts file kept on disk. A draft that no longer fits is the oldest one: the same order [_max] drops
+  /// them in, so a huge paste cannot make every later save rewrite megabytes.
+  static const _maxSavedChars = 512 * 1024;
+
+  /// Files being written in the background (a paste): readers wait for the write instead of seeing a half file.
+  static final _pendingWrites = <String, Future<void>>{};
+
   File get _file => File('$root/drafts.json');
   Directory get _filesDir => Directory('$root/draft-files');
 
@@ -30,16 +37,36 @@ class Drafts {
   Map<String, Map<String, dynamic>> get _all {
     if (_drafts != null) return _drafts!;
     final drafts = <String, Map<String, dynamic>>{};
+    var corrupt = false;
     try {
       final raw = jsonDecode(_file.readAsStringSync()) as Map;
       raw.forEach((chat, value) {
         // Older drafts were plain strings.
         drafts[chat as String] = value is String ? {'text': value} : (value as Map).cast<String, dynamic>();
       });
-    } catch (_) {}
+    } catch (_) {
+      // A file that is there but cannot be read (a half-written one, a disk fault) is not the same as no drafts:
+      // keep it aside and leave the attachment copies alone instead of pruning everything it named. Even an empty
+      // file is a failed write here: drafts are saved as at least "{}", never as zero bytes.
+      try {
+        corrupt = _file.existsSync();
+      } catch (_) {}
+    }
     _drafts = drafts;
-    _prune();
+    if (corrupt) {
+      _quarantine();
+    } else {
+      _prune();
+    }
     return drafts;
+  }
+
+  /// Moves the unreadable file out of the way of the next save, so its bytes (and the names of its attachments) can
+  /// still be looked at later; the empty in-memory state never silently replaces it.
+  void _quarantine() {
+    try {
+      _file.renameSync('${_file.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}');
+    } catch (_) {}
   }
 
   String get(String? chat) => chat == null ? '' : _all[chat]?['text'] as String? ?? '';
@@ -83,6 +110,8 @@ class Drafts {
     _generation[chat] = generation;
     final kept = <Map<String, dynamic>>[];
     for (final f in files) {
+      // A paste is written in the background: copy it only once it is complete.
+      await awaitWrite(f.path);
       var path = f.path;
       if (!path.startsWith(_filesDir.path)) {
         try {
@@ -121,13 +150,83 @@ class Drafts {
     _saveTimer = Timer(const Duration(milliseconds: 400), flush);
   }
 
-  void flush() {
+  /// Saves shortly after typing stops. The write itself is off the UI thread; callers may await it (tests do).
+  Future<void> flush() {
     _saveTimer?.cancel();
     _saveTimer = null;
+    final text = _encodeForDisk();
+    return _writes = _writes.then((_) => _write(text));
+  }
+
+  Future<void> _writes = Future<void>.value();
+
+  Future<void> _write(String text) async {
+    final target = _file;
+    final tmp = File('${target.path}.tmp');
     try {
-      _file.writeAsStringSync(jsonEncode(_all));
+      await target.parent.create(recursive: true);
+      // Write beside the real file and rename: a reader (or the next app start) sees the old drafts or the new ones,
+      // never a truncated file that parses as empty and makes _prune delete every attachment.
+      await tmp.writeAsString(text, flush: true);
+      await tmp.rename(target.path);
     } catch (_) {
-      // Storage unavailable: drafts stay in memory.
+      // Storage unavailable: drafts stay in memory (and a leftover .tmp is harmless).
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// JSON for the disk, under [_maxSavedChars]. A draft too long on its own has its text cut (never its attachments);
+  /// then the oldest drafts are dropped while it is still over. The newest draft is always kept: dropping every draft
+  /// for one huge one used to write `{}`, and the next start's [_prune] then deleted every attachment copy.
+  String _encodeForDisk() {
+    final all = _all;
+    var text = jsonEncode(all);
+    if (text.length <= _maxSavedChars) return text;
+    final entries = [for (final e in all.entries) MapEntry(e.key, _fitted(e.value, _maxSavedChars ~/ 2))];
+    text = jsonEncode(Map.fromEntries(entries));
+    while (text.length > _maxSavedChars && entries.length > 1) {
+      entries.removeAt(0);
+      text = jsonEncode(Map.fromEntries(entries));
+    }
+    return text;
+  }
+
+  /// [entry] with its text cut until its JSON is at most [budget] characters (the copy in memory keeps all of it).
+  static Map<String, dynamic> _fitted(Map<String, dynamic> entry, int budget) {
+    var size = jsonEncode(entry).length;
+    if (size <= budget) return entry;
+    final full = entry['text'] as String? ?? '';
+    var keep = full.length;
+    final fitted = Map<String, dynamic>.of(entry);
+    while (size > budget && keep > 0) {
+      // Escapes can make the JSON longer than the text, so cut by the excess and check again.
+      keep = (keep - (size - budget)).clamp(0, keep - 1);
+      // Never end on half of a surrogate pair (an emoji cut in two).
+      if (keep > 0 && (full.codeUnitAt(keep - 1) & 0xFC00) == 0xD800) keep--;
+      fitted['text'] = full.substring(0, keep);
+      size = jsonEncode(fitted).length;
+    }
+    return fitted;
+  }
+
+  /// Registers a file that is being written off the UI thread (ui/chat_extras.dart pastes).
+  static void trackWrite(String path, Future<void> done) {
+    _pendingWrites[path] = done;
+    unawaited(done.then((_) {}, onError: (Object _) {}).whenComplete(() {
+      if (identical(_pendingWrites[path], done)) _pendingWrites.remove(path);
+    }));
+  }
+
+  /// Waits for a [trackWrite] write of [path], if one is still under way.
+  static Future<void> awaitWrite(String path) async {
+    final pending = _pendingWrites[path];
+    if (pending == null) return;
+    try {
+      await pending;
+    } catch (_) {
+      // A failed paste write leaves no usable file; the caller's own existence check decides what to do.
     }
   }
 

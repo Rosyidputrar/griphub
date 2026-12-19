@@ -3,4 +3,7 @@
 *.jpg binary
 *.ttf binary
 *.jar binary
+*.jks binary
+*.keystore binary
+*.p12 binary
 *.bat text eol=crlf

@@ -10,6 +10,33 @@ import 'panel.dart';
 
 import 'agent_backend.dart';
 import 'drafts.dart';
+import 'remote_profile.dart';
+
+/// The phone's Keystore seals the key to the server's backups (android/.../SecureKey.kt), so `remote.json` holds only
+/// the sealed form: a copy of the app's files alone cannot open the backups (SECR-02).
+class KeystoreBackupKeyVault implements BackupKeyVault {
+  const KeystoreBackupKeyVault();
+
+  static const _channel = PlatformBackend.method;
+
+  @override
+  Future<String> seal(String key) async {
+    final sealed = await _channel.invokeMethod<String>('sealBackupKey', {'key': key});
+    if (sealed == null || sealed.isEmpty) throw StateError('The phone did not lock the backup key.');
+    return sealed;
+  }
+
+  @override
+  Future<String?> open(String sealed) async {
+    try {
+      return await _channel.invokeMethod<String>('openBackupKey', {'sealed': sealed});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+}
 
 /// Where the link to the host stands. On this phone it is always [connected]; with a server agent it comes and goes.
 enum LinkState { connecting, connected, reconnecting, offline }
@@ -44,6 +71,10 @@ const supportedProtocol = 1;
 
 /// Talks to the pi agent host (agent/src/host.ts): a Node child process on this phone, or a daemon on a server reached
 /// through ssh. Commands and records are JSONL; see the host for the protocol.
+///
+/// Two lifetimes, on purpose (ARS-12): whichever pieces belong to one agent (`RemoteMode`, `WidgetSync`, Features) are
+/// constructed with that agent and passed in, so tests can run two side by side; processes that outlive every screen
+/// (`Updater`, `ScreenCompanion`, `Appearance`) are singletons (`instance`). Do not add a singleton for agent state.
 ///
 /// With a server agent ([remote] set) the link can drop. The client then reconnects by itself, asks the host to replay
 /// what it missed (`resume`), drops anything it already has, and tells whoever listens when the replay was not possible
@@ -90,6 +121,7 @@ class AgentClient {
   var _lastSeq = 0;
   String? _epoch;
   Future<void>? _loop;
+  Future<void>? _starting;
   Completer<void>? _wake;
 
   /// Every record the host writes that is not a command response.
@@ -102,17 +134,33 @@ class AgentClient {
 
   /// Starts the host, or connects to it, and waits until it is ready. Throws if that does not work; whether to try
   /// again is the caller's decision. Once it has worked, a server link that drops is reconnected by the client itself.
-  Future<void> start() async {
+  Future<void> start() {
+    // One start at a time: a second "Try again" while the first is still booting must join it, not replace `_ready`
+    // (the host sends `ready` once) and leave the other caller waiting for a record that will never come.
+    final running = _starting;
+    if (running != null) return running;
+    final done = _start();
+    _starting = done;
+    done.whenComplete(() {
+      if (identical(_starting, done)) _starting = null;
+    }).ignore();
+    return done;
+  }
+
+  Future<void> _start() async {
     _wantConnected = true;
     _kicked = false;
     if (!isRemote) {
       _setConnection(Connection.local);
+      // A host left running by an earlier boot that failed after it said `ready` will not say it again. Stop it first
+      // so this start gets a fresh one; otherwise this call waits out the whole timeout and "Try again" never recovers.
+      await _stopIfRunning();
       _ready = Completer<void>();
       paths = await backend.start();
       // The real files directory (it differs from /data/data under a work profile or a second user).
       final home = paths['home'];
       if (home != null) Drafts.root = File(home).parent.path;
-      return _ready!.future.timeout(const Duration(seconds: 60));
+      return _ready!.future.timeout(readyTimeout);
     }
     _setConnection(const Connection(LinkState.connecting));
     try {
@@ -125,6 +173,19 @@ class AgentClient {
     _setConnection(const Connection(LinkState.connected));
   }
 
+  /// Stops the host if it is still up, and waits until it is gone: a new one cannot start (and would never send
+  /// `ready`) while the old process still counts as running.
+  Future<void> _stopIfRunning() async {
+    if (!await backend.isRunning()) return;
+    await backend.stop();
+    for (var i = 0; i < 100 && await backend.isRunning(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    // The exit event can arrive on the next turn, after the next start has put its `ready` in place; let it land here,
+    // where it only settles the old (already finished) completer.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+
   Future<void> stop() async {
     _wantConnected = false;
     _wake?.complete();
@@ -134,9 +195,7 @@ class AgentClient {
 
   Future<void> restart() async {
     await stop();
-    while (await backend.isRunning()) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
+    await _stopIfRunning();
     await start();
   }
 
@@ -258,6 +317,19 @@ class AgentClient {
   /// lock is on. Fire-and-forget safe: the native side ignores unknown calls.
   Future<void> setSecure(bool secure) => _method.invokeMethod('setSecure', secure);
 
+  /// Whether Android's accessibility service ("GripHub Pendamping Layar") is on, which lets the screen companion
+  /// read the screen's elements. False where there is no platform side.
+  Future<bool> a11yStatus() async {
+    try {
+      return await _method.invokeMethod<bool>('a11yStatus') ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// Opens Android's accessibility settings, where the user turns that reader on.
+  Future<void> openA11ySettings() => _method.invokeMethod('a11yOpenSettings');
+
   /// Copies a file into the phone's Download/GripHub folder; returns where it landed.
   Future<String> saveToDownloads(String path) async =>
       (await _method.invokeMethod<String>('saveToDownloads', {'path': path}))!;
@@ -356,6 +428,10 @@ class AgentClient {
     serverHello = null;
     final stderrBefore = _stderr.length;
     paths = {...paths, ...await backend.start(remote)};
+    // The server link still runs from this phone's files (PlatformBackend.start returns them), and under a work
+    // profile or a second user that is not the default path.
+    final home = paths['home'];
+    if (home != null) Drafts.root = File(home).parent.path;
     try {
       await _ready!.future.timeout(readyTimeout);
       final hello = serverHello;

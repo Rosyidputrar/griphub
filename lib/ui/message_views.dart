@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -276,10 +277,26 @@ class QueuedMessageView extends StatefulWidget {
 }
 
 class _QueuedMessageViewState extends State<QueuedMessageView> with SingleTickerProviderStateMixin {
-  late final _enter = AnimationController(vsync: this, duration: Motion.normal)..forward();
+  late final AnimationController _enter;
+  late final CurvedAnimation _curve;
+
+  @override
+  void initState() {
+    super.initState();
+    _enter = AnimationController(vsync: this, duration: Motion.normal)..forward();
+    _curve = CurvedAnimation(parent: _enter, curve: Motion.curve);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // With animations off the message is simply there, not an entrance cut short after its first frame.
+    if (Motion.reduced(context) && _enter.value < 1) _enter.value = 1;
+  }
 
   @override
   void dispose() {
+    _curve.dispose();
     _enter.dispose();
     super.dispose();
   }
@@ -289,12 +306,10 @@ class _QueuedMessageViewState extends State<QueuedMessageView> with SingleTicker
     final p = context.palette;
     final text = Theme.of(context).textTheme;
     final q = widget.prompt;
-    if (Motion.reduced(context)) _enter.value = 1;
-    final curve = CurvedAnimation(parent: _enter, curve: Motion.curve);
     return FadeTransition(
-      opacity: curve,
+      opacity: _curve,
       child: SlideTransition(
-        position: Tween(begin: const Offset(0, 0.15), end: Offset.zero).animate(curve),
+        position: Tween(begin: const Offset(0, 0.15), end: Offset.zero).animate(_curve),
         child: Align(
           alignment: Alignment.centerRight,
           child: ConstrainedBox(
@@ -626,18 +641,36 @@ class _TypewriterMarkdownState extends State<TypewriterMarkdown> with SingleTick
 
   bool get _behind => _shown < widget.text.length;
 
+  /// Set from MediaQuery; with animations off the reply is not typed at all (it would be a 30 fps stream of rebuilds
+  /// and forced auto-scrolls, exactly what "reduce motion" asks to avoid).
+  bool _reduced = false;
+
   @override
-  void initState() {
-    super.initState();
-    if (_behind) _ticker.start();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = Motion.reduced(context);
+    if (_reduced) {
+      _ticker.stop();
+      _shown = widget.text.length;
+      _carry = 0;
+    } else if (_behind && !_ticker.isActive) {
+      _last = Duration.zero;
+      _painted = Duration.zero;
+      _ticker.start();
+    }
   }
 
   @override
   void didUpdateWidget(TypewriterMarkdown old) {
     super.didUpdateWidget(old);
     if (_shown > widget.text.length) _shown = widget.text.length;
-    if (_behind && !_ticker.isActive) {
+    if (_reduced) {
+      _shown = widget.text.length;
+      _ticker.stop();
+      _carry = 0;
+    } else if (_behind && !_ticker.isActive) {
       _last = Duration.zero;
+      _painted = Duration.zero;
       _ticker.start();
     }
   }
@@ -672,7 +705,7 @@ class _TypewriterMarkdownState extends State<TypewriterMarkdown> with SingleTick
 
   @override
   Widget build(BuildContext context) {
-    final typing = widget.live || _behind;
+    final typing = !_reduced && (widget.live || _behind);
     if (!typing) {
       _blocks.clear();
       return MarkdownText(widget.text);
@@ -1772,39 +1805,123 @@ class ToolImages extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final (i, image) in images.indexed)
-          Semantics(
-            button: true,
-            image: true,
+          _ToolThumb(
+            image: image,
+            title: title,
             label: '${tr('Open picture')} ${images.length > 1 ? '${i + 1} ' : ''}$title',
-            child: GestureDetector(
-              onTap: () => openImageBytesViewer(context, image.bytes, title: title),
-              child: Container(
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  color: p.raised,
-                  borderRadius: BorderRadius.circular(Radii.md),
-                  border: Border.all(color: p.border),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Image.memory(
-                  image.bytes,
+          ),
+      ],
+    );
+  }
+}
+
+/// One thumbnail. Its picture is decoded only when this tile is built: history keeps the base64 and decodes nothing
+/// up front, and a big picture is decoded off the UI isolate (PERF-02).
+class _ToolThumb extends StatefulWidget {
+  const _ToolThumb({required this.image, required this.title, required this.label});
+  final ToolImage image;
+  final String title;
+  final String label;
+
+  @override
+  State<_ToolThumb> createState() => _ToolThumbState();
+}
+
+class _ToolThumbState extends State<_ToolThumb> {
+  Uint8List? _bytes;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(_ToolThumb old) {
+    super.didUpdateWidget(old);
+    if (old.image != widget.image) {
+      _bytes = null;
+      _failed = false;
+      _load();
+    }
+  }
+
+  void _load() {
+    final cached = widget.image.decoded;
+    if (cached != null) {
+      _bytes = cached;
+      return;
+    }
+    if (widget.image.small) {
+      try {
+        _bytes = widget.image.bytes;
+      } catch (_) {
+        _failed = true;
+      }
+      return;
+    }
+    widget.image.decode().then(
+      (bytes) {
+        if (mounted) setState(() => _bytes = bytes);
+      },
+      onError: (_, _) {
+        if (mounted) setState(() => _failed = true);
+      },
+    );
+  }
+
+  Future<void> _open() async {
+    var bytes = _bytes;
+    if (bytes == null) {
+      try {
+        bytes = await widget.image.decode();
+      } catch (_) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _bytes = bytes);
+    }
+    if (mounted) openImageBytesViewer(context, bytes, title: widget.title);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    const size = ToolImages.size;
+    final bytes = _bytes;
+    return Semantics(
+      button: true,
+      image: true,
+      label: widget.label,
+      child: GestureDetector(
+        onTap: _open,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: p.raised,
+            borderRadius: BorderRadius.circular(Radii.md),
+            border: Border.all(color: p.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: bytes == null
+              ? Icon(_failed ? LucideIcons.imageOff : LucideIcons.image, size: 22, color: p.muted)
+              : Image.memory(
+                  bytes,
                   fit: BoxFit.cover,
                   // Decoded at thumbnail size, not the picture's own.
                   cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
                   gaplessPlayback: true,
                   errorBuilder: (_, _, _) => Icon(LucideIcons.imageOff, size: 22, color: p.muted),
                 ),
-              ),
-            ),
-          ),
-      ],
+        ),
+      ),
     );
   }
 }

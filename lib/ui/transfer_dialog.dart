@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../agent/agent_client.dart';
 import '../agent/agent_fs.dart';
+import 'format.dart';
 import 'i18n.dart';
 import 'errors.dart';
 import 'theme.dart';
@@ -24,12 +25,6 @@ class TransferHandle {
 
   /// What is being sent now, when several things are (`photo.pdf · 2 of 3`).
   set label(String text) => _label.value = text;
-}
-
-String _size(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
-  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
 
 /// Runs [task], a transfer between the phone and a server, with a dialog that shows how far it is and lets the user stop
@@ -128,7 +123,7 @@ class _TransferDialog extends StatelessWidget {
                       : waiting
                       ? tr('Waiting for the server connection… (continues on its own)')
                       : known
-                      ? '${_size(v.done)} ${tr('of')} ${_size(v.total)} · ${v.done * 100 ~/ v.total}%'
+                      ? '${formatBytes(v.done)} ${tr('of')} ${formatBytes(v.total)} · ${v.done * 100 ~/ v.total}%'
                       : tr('Starting…'),
                   style: TextStyle(fontSize: 12.5, color: waiting ? p.warning : p.muted),
                 ),

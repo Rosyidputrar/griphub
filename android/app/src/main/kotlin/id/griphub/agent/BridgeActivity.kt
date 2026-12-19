@@ -102,6 +102,9 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Touches that pass through another window drawn over this one (tapjacking) are ignored: nothing here is
+        // meant to be pressed through an overlay, and older Android versions do not block them by themselves.
+        window.decorView.filterTouchesWhenObscured = true
         // App lock is on for the engine, so for this window too (Flutter sent it once, to another window perhaps).
         if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (savedInstanceState == null) {
@@ -176,8 +179,8 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                             try {
                                 @Suppress("UNCHECKED_CAST")
                                 val extra = (call.arguments as? Map<String, String>) ?: emptyMap()
-                                // The store key goes to the agent host only, never to shells.
-                                AgentRuntime.start(applicationContext, extra + ("GRIPHUB_STORE_KEY" to SecureKey.hex(applicationContext)))
+                                // The store key goes over stdin, never into the host's environment (SEC-01).
+                                AgentRuntime.start(applicationContext, SecureKey.hex(applicationContext), extra)
                                 runOnUiThread { result.success(AgentRuntime.paths(applicationContext)) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("start_failed", e.message, null) }
@@ -305,6 +308,27 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                         SecureKey.resetHex(applicationContext)
                         result.success(null)
                     }
+                    // The server's backup key never reaches remote.json in the clear (SECR-02): the Keystore seals
+                    // it here, and opens the sealed copy when a pull or restore needs it. Neither the key nor the
+                    // sealed text goes into an error message.
+                    "sealBackupKey" -> Thread {
+                        try {
+                            val key = call.argument<String>("key") ?: throw IllegalArgumentException("no key")
+                            val sealed = SecureKey.seal(key)
+                            runOnUiThread { result.success(sealed) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("seal_failed", "The backup key could not be locked.", null) }
+                        }
+                    }.start()
+                    "openBackupKey" -> Thread {
+                        try {
+                            val sealed = call.argument<String>("sealed") ?: throw IllegalArgumentException("no sealed value")
+                            val key = SecureKey.open(sealed)
+                            runOnUiThread { result.success(key) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("open_failed", "The backup key could not be unlocked.", null) }
+                        }
+                    }.start()
                     // FLAG_SECURE while app lock is on: the system must not
                     // snapshot chats into Recents thumbnails or screenshots.
                     "setSecure" -> {
@@ -402,6 +426,18 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                         }
                         result.success(null)
                     }
+                    "notificationsEnabled" -> {
+                        val manager = getSystemService(android.app.NotificationManager::class.java)
+                        result.success(manager?.areNotificationsEnabled() == true)
+                    }
+                    // Android's own page for this app's notifications: the way back after the permission was declined.
+                    "notificationSettings" -> {
+                        startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                        )
+                        result.success(null)
+                    }
                     // The floating panel (Fitur 4): whether it may show, the way to allow it, and its own controls.
                     "overlayPermission" -> result.success(Overlay.allowed(this))
                     "requestOverlayPermission" -> {
@@ -414,15 +450,18 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
                     // Screen companion (Companion.kt, Fitur 5): Android's own consent every session, frames only on request,
                     // a highlight that takes no touches, and the optional read-only accessibility tree.
                     "companionStart" -> {
-                        // Already on: the session that runs stays (a second consent would tear it down from under it).
-                        if (ScreenCompanion.active) {
+                        // The Play build leaves the screen companion (and its mediaProjection service) out.
+                        if (!declares(Manifest.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION)) {
+                            result.success(false)
+                        } else if (ScreenCompanion.active) {
+                            // Already on: the session that runs stays (a second consent would tear it down from under it).
                             result.success(true)
-                            return@setMethodCallHandler
+                        } else {
+                            pendingCompanion?.success(false)
+                            pendingCompanion = result
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(ScreenCompanion.consentIntent(this), COMPANION_REQUEST)
                         }
-                        pendingCompanion?.success(false)
-                        pendingCompanion = result
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(ScreenCompanion.consentIntent(this), COMPANION_REQUEST)
                     }
                     "companionActive" -> result.success(ScreenCompanion.active)
                     // The panel steps out of the picture while the frame is taken (else the model mostly sees GripHub):
@@ -516,9 +555,11 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
 
     open fun handleIntent(intent: Intent?) {
         val launch: Map<String, Any?> = when (intent?.action) {
-            MainActivity.ACTION_NEW_CHAT -> mapOf("action" to "new_chat")
-            MainActivity.ACTION_VOICE -> mapOf("action" to "voice")
-            MainActivity.ACTION_UPDATE -> mapOf("action" to "update")
+            // Internal actions (shortcuts, widget, tile, notifications) only: another app cannot ask the app to open
+            // a new chat, listen, or show the update sheet.
+            MainActivity.ACTION_NEW_CHAT -> if (internalAction(intent)) mapOf("action" to "new_chat") else return
+            MainActivity.ACTION_VOICE -> if (internalAction(intent)) mapOf("action" to "voice") else return
+            MainActivity.ACTION_UPDATE -> if (internalAction(intent)) mapOf("action" to "update") else return
             MainActivity.ACTION_OPEN -> Notifications.launchOf(this, intent) ?: return
             // "Tanya GripHub" without the panel (it may not show over other apps): the selection in a new chat.
             Intent.ACTION_PROCESS_TEXT -> mapOf(
@@ -551,6 +592,16 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
             else -> return
         }
         launch(launch)
+    }
+
+    /**
+     * Whether an internal action may run: from our own components, or with the per-install token that Shortcuts.kt
+     * attaches to widget/tile/shortcut intents (the launcher or SystemUI may be the caller, so package alone is not
+     * enough). Nothing else can ask for it.
+     */
+    private fun internalAction(intent: Intent): Boolean {
+        val token = intent.getStringExtra(Notifications.EXTRA_TOKEN)
+        return callingPackage == packageName || (token != null && token == Notifications.token(this))
     }
 
     /** A launch that became ready after this window showed: queued, and announced now when this window is the one up. */
@@ -645,12 +696,17 @@ abstract class BridgeActivity : FlutterFragmentActivity() {
         null
     }
 
+    /** Whether this build's merged manifest declares [permission] (the Play build omits the full-only features). */
+    private fun declares(permission: String): Boolean {
+        @Suppress("DEPRECATION")
+        val info = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+        return info.requestedPermissions?.contains(permission) == true
+    }
+
     /** The Play build removes MANAGE_EXTERNAL_STORAGE from its manifest; the GitHub build keeps it. */
     private fun storageAccessDeclared(): Boolean {
         if (Build.VERSION.SDK_INT < 30) return true
-        @Suppress("DEPRECATION")
-        val info = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
-        return info.requestedPermissions?.contains(Manifest.permission.MANAGE_EXTERNAL_STORAGE) == true
+        return declares(Manifest.permission.MANAGE_EXTERNAL_STORAGE)
     }
 
     private fun hasStorageAccess(): Boolean =

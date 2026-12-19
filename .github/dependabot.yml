@@ -1,0 +1,30 @@
+# Dependabot (DEP-13): keep the three dependency trees reviewed instead of relying on a manual audit.
+# Versions still go through the normal `flutter analyze`/`flutter test` and `npm test` gates in CI.
+version: 2
+updates:
+  - package-ecosystem: pub
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      pub:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: "/agent"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]

@@ -4,13 +4,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { bundle, tempDir } from "./helpers.mjs";
 
 // The store key secure.ts reads at import (the server's, from ~/.griphub/env).
 process.env.GRIPHUB_STORE_KEY = "11".repeat(32);
-const { AutoBackup, backupFiles, decryptBackup, restoreBackup, readManifest } = await bundle("autobackup");
+const { AutoBackup, backupFiles, decryptBackup, restoreBackup, restoreTarget, readManifest, safeGitConfig, writeRestoredFile } = await bundle("autobackup");
 // secure.ts takes the key out of the environment at import; this second copy of it needs it again.
 process.env.GRIPHUB_STORE_KEY = "11".repeat(32);
 const { writeSecureJson, readSecureJson } = await bundle("secure");
@@ -231,6 +232,107 @@ test("a store that cannot be read is left out of a backup (it used to be saved a
 	assert.equal(readSecureJson(mine, [])[0].apiKey, "sk-phone", "the phone's store is untouched");
 });
 
+test("a restore follows no symbolic link and refuses git's control files, while normal files still land", async (t) => {
+	const phone = tempDir(t, "phone-");
+	const ws = join(phone, "workspace");
+	const outside = join(phone, "outside");
+	mkdirSync(ws, { recursive: true });
+	mkdirSync(outside);
+	// A link in the destination, as an earlier project (or a hostile archive) could have left one.
+	symlinkSync(outside, join(ws, "link"));
+	symlinkSync(join(outside, "target.txt"), join(ws, "file.txt"));
+	assert.equal(restoreTarget(ws, "link/pwn.txt"), null);
+	assert.equal(restoreTarget(ws, "file.txt"), null);
+	assert.equal(restoreTarget(ws, ".git/config"), null);
+	assert.equal(restoreTarget(ws, ".git/hooks/pre-commit"), null);
+	assert.ok(restoreTarget(ws, "site/index.html"), "an ordinary file is still allowed");
+	assert.throws(() => writeRestoredFile(join(ws, "file.txt"), Buffer.from("x")), /ELOOP|ENOENT/, "the final open does not follow either");
+
+	const { writeZip } = await bundle("workbench");
+	write(ws, "site/.git/config", "[core]\n\trepositoryformatversion = 0");
+	const zip = join(phone, "restore.zip");
+	writeFileSync(
+		zip,
+		writeZip([
+			{ name: "workspace/site/index.html", data: Buffer.from("<h1>ok</h1>") },
+			{ name: "workspace/site/.git/HEAD", data: Buffer.from("ref: refs/heads/main\n") },
+			{ name: "workspace/link/pwn.txt", data: Buffer.from("through a link") },
+			{ name: "workspace/file.txt", data: Buffer.from("through a link") },
+			{ name: "workspace/site/.git/config", data: Buffer.from("[core]\n\thooksPath = /tmp/evil") },
+			{ name: "workspace/site/.git/hooks/pre-commit", data: Buffer.from("#!/bin/sh\nid") },
+		]),
+	);
+	const to = { agentDir: join(phone, "agent"), workspace: ws, home: join(phone, "home") };
+	const r = restoreBackup(zip, to);
+	assert.ok(r.restored >= 2, JSON.stringify(r));
+	assert.equal(readFileSync(join(ws, "site/index.html"), "utf8"), "<h1>ok</h1>", "the normal file is restored");
+	assert.equal(readFileSync(join(ws, "site/.git/HEAD"), "utf8"), "ref: refs/heads/main\n", "git's data still restores");
+	assert.equal(existsSync(join(outside, "pwn.txt")), false, "nothing landed outside the workspace");
+	assert.equal(existsSync(join(outside, "target.txt")), false, "nor through the link at the final name");
+	assert.equal(readFileSync(join(ws, "site/.git/config"), "utf8"), "[core]\n\trepositoryformatversion = 0", "git's config is not replaced");
+	assert.equal(existsSync(join(ws, "site/.git/hooks/pre-commit")), false, "no hook is planted");
+});
+
+test("a repository's .git/config comes back with its remotes and branches, and nothing that can run a command", async (t) => {
+	const hostile = [
+		"[core]",
+		"\trepositoryformatversion = 0",
+		"\thooksPath = /tmp/evil",
+		"\tfsmonitor = /tmp/evil",
+		"\tsshCommand = sh /tmp/evil",
+		"\teditor = /tmp/evil",
+		'[remote "origin"]',
+		"\turl = https://github.com/me/site.git",
+		"\tfetch = +refs/heads/*:refs/remotes/origin/*",
+		'[remote "pwn"]',
+		"\turl = ext::sh -c touch% /tmp/pwned",
+		'[branch "main"]',
+		"\tremote = origin",
+		"\tmerge = refs/heads/main",
+		'[filter "lfs"]',
+		"\tsmudge = sh /tmp/evil",
+		'[includeIf "gitdir:/"]',
+		"\tpath = /tmp/evil.cfg",
+		"[include]",
+		"\tpath = /tmp/evil.cfg",
+		'[credential "https://github.com"]',
+		"\thelper = !sh /tmp/evil",
+		"[alias]",
+		"\tst = !sh /tmp/evil",
+		'[core "x"]',
+		"\tfsmonitor = /tmp/evil",
+		"[constructor]",
+		"\tx = 1",
+	].join("\n");
+	const safe = safeGitConfig(hostile);
+	assert.match(safe, /\[remote "origin"\]\n\turl = https:\/\/github\.com\/me\/site\.git\n\tfetch = \+refs/);
+	assert.match(safe, /\[branch "main"\]\n\tremote = origin\n\tmerge = refs\/heads\/main/);
+	assert.match(safe, /\[core\]\n\trepositoryformatversion = 0/);
+	for (const bad of [/hooksPath/i, /fsmonitor/i, /sshCommand/i, /editor/i, /ext::/, /pwn/, /filter/, /smudge/, /include/i, /credential/, /helper/, /alias/, /\/tmp\/evil/, /constructor/]) {
+		assert.doesNotMatch(safe, bad);
+	}
+
+	const phone = tempDir(t, "phone-");
+	const ws = join(phone, "workspace");
+	mkdirSync(ws, { recursive: true });
+	write(ws, "kept/.git/config", "[core]\n\tbare = false\n");
+	const { writeZip } = await bundle("workbench");
+	const zip = join(phone, "restore.zip");
+	writeFileSync(
+		zip,
+		writeZip([
+			{ name: "workspace/site/.git/HEAD", data: Buffer.from("ref: refs/heads/main\n") },
+			{ name: "workspace/site/.git/config", data: Buffer.from(hostile) },
+			{ name: "workspace/kept/.git/config", data: Buffer.from(hostile) },
+			{ name: "workspace/site/.git/config/x", data: Buffer.from("not a config") },
+		]),
+	);
+	restoreBackup(zip, { agentDir: join(phone, "agent"), workspace: ws, home: join(phone, "home") });
+	assert.equal(readFileSync(join(ws, "site/.git/config"), "utf8"), safe, "the remotes are back, cleaned");
+	assert.equal(readFileSync(join(ws, "kept/.git/config"), "utf8"), "[core]\n\tbare = false\n", "a config already here is kept");
+	assert.equal(restoreTarget(ws, "site/.git/config/x", { gitConfig: true }), null, "only the config file itself");
+});
+
 test("the workspace's dot folders and build output stay out of a backup; project files, dot files and .git stay in", async (t) => {
 	const s = server(t);
 	// What grew a real server's backup from 88 MB to 719 MB: a toolchain in a dot folder, and build caches.
@@ -315,7 +417,7 @@ test("a backup that was cut short is cleaned away once it is old, never one bein
 // ---------------------------------------------------------------------------
 // Incremental (a server's): blobs and snapshots, so the phone fetches only what changed.
 
-const { readSnapshot, readBlob, restoreSnapshot, isSnapshot } = await bundle("autobackup");
+const { readSnapshot, readBlob, restoreSnapshot, isSnapshot, zipEntries } = await bundle("autobackup");
 
 /** What the phone does: asks what a snapshot needs, fetches the blobs it lacks into [phone], and the snapshot. */
 function fetchTo(b, name, phone) {
@@ -491,4 +593,70 @@ test("incremental: what the phone asks for is checked, a large blob comes over s
 	assert.equal(existsSync(to.workspace), false, "nothing written");
 	rmSync(join(phone, "blobs", victim));
 	assert.throws(() => restoreSnapshot(join(phone, made.name), KEY, to), /missing/);
+});
+
+test("a blob past its size cap is damaged (not missing), and a missing snapshot says so", (t) => {
+	const dir = tempDir(t, "blobs-");
+	const id = "a".repeat(64);
+	const file = join(dir, id);
+	writeFileSync(file, "");
+	truncateSync(file, 512 * 1024 * 1024 + 2 * 1024 * 1024); // sparse: no bytes written
+	assert.throws(() => readBlob(dir, id, KEY), /damaged/);
+	const snap = join(dir, "missing.ghs");
+	assert.throws(() => readSnapshot(snap, KEY), /missing/);
+	const bad = join(dir, "bad.ghs");
+	writeFileSync(bad, "not a backup");
+	assert.throws(() => readSnapshot(bad, KEY), /not a GripHub server backup/);
+});
+
+/** A one-entry zip, with control over the sizes, count and trailing bytes, to test the reader's bounds. */
+function rawZip({ name = "a.txt", body, compressed, uncompressed, method = 8, declared = 1, trailing = Buffer.alloc(0) }) {
+	const nameBuf = Buffer.from(name);
+	const local = Buffer.alloc(30);
+	local.writeUInt32LE(0x04034b50, 0);
+	local.writeUInt16LE(20, 4);
+	local.writeUInt16LE(method, 8);
+	local.writeUInt32LE(compressed, 18);
+	local.writeUInt32LE(uncompressed, 22);
+	local.writeUInt16LE(nameBuf.length, 26);
+	const central = Buffer.alloc(46);
+	central.writeUInt32LE(0x02014b50, 0);
+	central.writeUInt16LE(method, 10);
+	central.writeUInt32LE(compressed, 20);
+	central.writeUInt32LE(uncompressed, 24);
+	central.writeUInt16LE(nameBuf.length, 28);
+	const cd = Buffer.concat([central, nameBuf]);
+	const end = Buffer.alloc(22);
+	end.writeUInt32LE(0x06054b50, 0);
+	end.writeUInt16LE(declared, 8);
+	end.writeUInt16LE(declared, 10);
+	end.writeUInt32LE(cd.length, 12);
+	end.writeUInt32LE(30 + nameBuf.length + body.length, 16);
+	return Buffer.concat([local, nameBuf, body, cd, end, trailing]);
+}
+
+test("a crafted zip with leftover bytes, a wrong count, or trailing data is refused", (t) => {
+	const dir = tempDir(t, "zip-");
+	const body = deflateRawSync(Buffer.from("hello hello hello"));
+	const write = (name, buf) => {
+		const path = join(dir, name);
+		writeFileSync(path, buf);
+		return path;
+	};
+	const collect = (path) => [...zipEntries(path)];
+	assert.throws(() => collect(write("junk.zip", rawZip({ body: Buffer.concat([body, Buffer.from("junk")]), compressed: body.length + 4, uncompressed: 17 }))), /damaged/);
+	assert.throws(() => collect(write("count.zip", rawZip({ body, compressed: body.length, uncompressed: 17, declared: 0 }))), /Bad zip central directory/);
+	assert.throws(() => collect(write("sizes.zip", rawZip({ method: 0, body: Buffer.from("abc"), compressed: 3, uncompressed: 4 }))), /damaged/);
+	assert.throws(() => collect(write("trail.zip", rawZip({ body, compressed: body.length, uncompressed: 17, trailing: Buffer.from("x") }))), /Not a zip file/);
+	assert.equal(collect(write("ok.zip", rawZip({ body, compressed: body.length, uncompressed: 17 })))[0].data.toString(), "hello hello hello");
+});
+
+test("a backup with more entries than the old 20k reader cap is accepted", async (t) => {
+	const { writeZip } = await bundle("workbench");
+	const entries = Array.from({ length: 20_001 }, (_, i) => ({ name: `d/${i}`, data: Buffer.alloc(0) }));
+	const path = join(tempDir(t, "many-"), "many.zip");
+	writeFileSync(path, writeZip(entries));
+	let n = 0;
+	for (const _ of zipEntries(path)) n++;
+	assert.equal(n, 20_001);
 });

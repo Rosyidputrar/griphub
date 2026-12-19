@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_controller.dart';
@@ -22,16 +21,54 @@ bool isCompanionStep(UserEntry? user) => user?.text.trimLeft().startsWith(compan
 String hideCompanionPointer(String text) =>
     text.contains('SOROT') ? text.split('\n').where((l) => !RegExp(r'^\s*SOROT\s*:', caseSensitive: false).hasMatch(l)).join('\n').trimRight() : text;
 
+/// Says something about the companion without requiring a Scaffold: Settings and tests may host the button in a bare
+/// Builder. Nothing else changes; a missing messenger just drops the message.
+void _companionNotice(BuildContext context, SnackBar bar) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.maybeOf(context)?..hideCurrentSnackBar()..showSnackBar(bar);
+}
+
 Future<void> startCompanion(BuildContext context, AgentController agent, {bool openPanel = false}) async {
   try {
+    // "Start in the panel" cannot work without "Display over other apps": ask before Android takes the capture
+    // consent, so a denied overlay does not leave a companion running with no panel to guide from (FUNC-C-05).
+    if (openPanel && !await agent.client.overlayPermission()) {
+      _companionNotice(
+        context,
+        SnackBar(
+          content: Text(tr('Allow GripHub to display over other apps to show the panel.')),
+          action: SnackBarAction(
+            label: tr('Open settings'),
+            onPressed: () => agent.client.requestOverlayPermission().catchError((_) {}),
+          ),
+        ),
+      );
+      return;
+    }
     // The panel shows plain chats: from Settings, with a coding chat open, the companion starts in a new plain chat
     // (the one the panel will show), not in the coding chat it would then leave.
     if (openPanel && !agent.isChat && !agent.busy) await agent.newSession(chat: true);
     final ok = await ScreenCompanion.instance.start(agent);
     if (!ok) return;
-    if (openPanel) await agent.client.panelOpen();
+    if (openPanel) {
+      var shown = false;
+      try {
+        shown = await agent.client.panelOpen();
+      } catch (_) {
+        // Treated as "the panel did not open": the capture must not keep running unseen.
+        shown = false;
+      }
+      if (!shown) {
+        // The panel is the only place the user can guide the companion from: do not leave it capturing unseen.
+        await ScreenCompanion.instance.stop(agent);
+        _companionNotice(
+          context,
+          SnackBar(content: Text(tr("Couldn't open the panel, so the screen companion was stopped."))),
+        );
+      }
+    }
   } catch (e) {
-    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    _companionNotice(context, SnackBar(content: Text(friendlyError(e))));
   }
 }
 
@@ -103,7 +140,6 @@ class CompanionScreen extends StatefulWidget {
 }
 
 class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingObserver {
-  static const _method = MethodChannel('griphub/agent');
   bool? _a11y;
 
   @override
@@ -125,12 +161,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
   }
 
   Future<void> _check() async {
-    bool on;
-    try {
-      on = await _method.invokeMethod<bool>('a11yStatus') ?? false;
-    } on MissingPluginException {
-      on = false;
-    }
+    final on = await widget.agent.client.a11yStatus();
     if (mounted) setState(() => _a11y = on);
   }
 
@@ -151,7 +182,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
     );
     return Scaffold(
       appBar: AppBar(title: Text(tr('Screen companion'))),
-      body: ListView(
+      body: ContentWidth(child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
         children: [
           Text(tr('Stuck in another app? GripHub looks and guides you'), style: text.headlineSmall),
@@ -191,7 +222,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton(
-                    onPressed: () => _method.invokeMethod('a11yOpenSettings'),
+                    onPressed: () => widget.agent.client.openA11ySettings(),
                     child: Text(tr('Open accessibility settings')),
                   ),
                 ),
@@ -199,7 +230,7 @@ class _CompanionScreenState extends State<CompanionScreen> with WidgetsBindingOb
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 }

@@ -214,7 +214,7 @@ class _TasksScreenState extends State<TasksScreen> with BusyActions {
           ..sort((a, b) => a.running != b.running ? (a.running ? -1 : 1) : b.startedAt.compareTo(a.startedAt));
         return Scaffold(
           appBar: AppBar(title: Text(tr('Tasks'))),
-          body: RefreshIndicator(
+          body: ContentWidth(child: RefreshIndicator(
             onRefresh: () => _guard(() async {
               await Future.wait([f.refreshRuns(), _refreshJobs()]);
             }),
@@ -406,6 +406,7 @@ class _TasksScreenState extends State<TasksScreen> with BusyActions {
                 ),
               ],
             ),
+          ),
           ),
         );
       },

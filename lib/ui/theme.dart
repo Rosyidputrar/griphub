@@ -337,6 +337,20 @@ class Appearance extends ValueNotifier<ThemeMode> {
   }
 }
 
+/// Control heights, so buttons and rows line up instead of each screen choosing its own.
+class Sizes {
+  const Sizes._();
+
+  /// The smallest finger target (Material's 48 dp).
+  static const double touch = 48;
+
+  /// A filled or outlined button (the theme's [FilledButton] and [OutlinedButton]).
+  static const double button = 50;
+
+  /// The main call to action ([PrimaryButton]), a little taller than the rest.
+  static const double buttonLarge = 54;
+}
+
 /// Corner-radius scale. Pick by what the shape is, not by a pixel value:
 /// [xs] hairline bars and code chips, [sm] small controls and tags, [md]
 /// tiles, bubbles and list highlights, [lg] buttons and fields, [xl] cards,
@@ -364,10 +378,16 @@ class Motion {
   /// Things appearing, resizing or swapping (a card sliding in, a section opening).
   static const normal = Duration(milliseconds: 240);
 
+  /// A page sliding in (the onboarding carousel).
+  static const page = Duration(milliseconds: 320);
+
   static const curve = Curves.easeOutCubic;
 
-  /// True when the user asked the system to remove animations.
-  static bool reduced(BuildContext context) => MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+  /// True when the user asked the system to remove animations: "Remove animations" or a screen reader's
+  /// accessible navigation (both ask the app to move nothing).
+  static bool reduced(BuildContext context) =>
+      (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+      (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
 
   /// [d], or no time at all when animations are off.
   static Duration of(BuildContext context, Duration d) => reduced(context) ? Duration.zero : d;
@@ -384,7 +404,8 @@ ThemeData buildTheme(Brightness brightness) {
     brightness: brightness,
     useMaterial3: true,
     fontFamily: 'Geist',
-    splashFactory: InkSparkle.splashFactory,
+    // A splash is an animation too: with animations off a tap changes the colour without a sparkle.
+    splashFactory: look.animationsOff ? NoSplash.splashFactory : InkSparkle.splashFactory,
     visualDensity: look.compact ? VisualDensity.compact : VisualDensity.standard,
   );
 
@@ -515,7 +536,7 @@ ThemeData buildTheme(Brightness brightness) {
         foregroundColor: p.inverse,
         disabledBackgroundColor: p.raised,
         disabledForegroundColor: p.faint,
-        minimumSize: const Size(0, 50),
+        minimumSize: const Size(0, Sizes.button),
         padding: const EdgeInsets.symmetric(horizontal: 22),
         textStyle: text.labelLarge,
         shape: RoundedRectangleBorder(borderRadius: radius),
@@ -525,7 +546,7 @@ ThemeData buildTheme(Brightness brightness) {
       style: OutlinedButton.styleFrom(
         foregroundColor: p.text,
         backgroundColor: p.surface,
-        minimumSize: const Size(0, 50),
+        minimumSize: const Size(0, Sizes.button),
         padding: const EdgeInsets.symmetric(horizontal: 18),
         textStyle: text.labelLarge,
         side: BorderSide.none,

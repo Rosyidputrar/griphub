@@ -42,6 +42,7 @@ class SentAttachments {
   Map<String, Map<String, List<Map<String, dynamic>>>> get _all {
     if (_data != null) return _data!;
     final data = <String, Map<String, List<Map<String, dynamic>>>>{};
+    var corrupt = false;
     try {
       final raw = jsonDecode(_file.readAsStringSync()) as Map;
       raw.forEach((chat, byOrdinal) {
@@ -53,9 +54,19 @@ class SentAttachments {
         data[chat as String] = ordinals;
       });
     } catch (_) {
-      // Missing or corrupt: start empty rather than breaking the transcript.
+      // Missing or corrupt: start empty rather than breaking the transcript. A file that is there but unreadable is
+      // kept aside first, so the next record does not silently replace whatever it still held (a real file is never
+      // zero bytes: an empty store is written as "{}").
+      try {
+        corrupt = _file.existsSync();
+      } catch (_) {}
     }
     _data = data;
+    if (corrupt) {
+      try {
+        _file.renameSync('${_file.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}');
+      } catch (_) {}
+    }
     return data;
   }
 
@@ -88,9 +99,18 @@ class SentAttachments {
       for (final a in items)
         {'path': a.path, 'name': a.name, 'mime': a.mime, 'size': a.size},
     ];
+    final target = _file;
+    final tmp = File('${target.path}.tmp');
     try {
-      _file.writeAsStringSync(jsonEncode(_all));
-    } catch (_) {}
+      target.parent.createSync(recursive: true);
+      // Beside the real file, then rename: a half-written record is never left in place of the old one.
+      tmp.writeAsStringSync(jsonEncode(_all), flush: true);
+      tmp.renameSync(target.path);
+    } catch (_) {
+      try {
+        if (tmp.existsSync()) tmp.deleteSync();
+      } catch (_) {}
+    }
   }
 }
 

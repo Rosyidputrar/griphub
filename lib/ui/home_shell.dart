@@ -39,6 +39,9 @@ import 'auto_backup.dart' show offerServerRestore;
 import 'theme.dart';
 import 'update_sheet.dart';
 
+/// Shared listenable for an inactive tab: no listeners, and not reallocated on every build.
+final _none = Listenable.merge(const []);
+
 /// Opens the chat for the agent's current session.
 Future<void> openChat(
   BuildContext context,
@@ -46,12 +49,35 @@ Future<void> openChat(
   String? prompt,
   List<Attachment> attachments = const [],
   bool listen = false,
-}) => Navigator.of(context).push(
-  MaterialPageRoute(
+  ValueChanged<ModalRoute<void>>? onRoute,
+}) {
+  final route = MaterialPageRoute<void>(
     builder: (_) =>
         ChatScreen(agent: agent, initialPrompt: prompt, initialAttachments: attachments, listenOnOpen: listen),
-  ),
-);
+  );
+  onRoute?.call(route);
+  return Navigator.of(context).push(route);
+}
+
+/// Waits until the page transition that is pushing [route] has finished. [TransitionRoute.completed] is too late: it
+/// completes when the route is popped, not when it is on screen. An animation that is already done (or off) returns at
+/// once, so this also honours reduced motion.
+Future<void> _routeSettled(ModalRoute<void> route) async {
+  Animation<double>? animation = route.animation;
+  if (animation == null) {
+    await SchedulerBinding.instance.endOfFrame;
+    animation = route.animation;
+  }
+  if (animation == null || animation.status == AnimationStatus.completed) return;
+  final done = Completer<void>();
+  void listener(AnimationStatus status) {
+    if (status != AnimationStatus.completed && status != AnimationStatus.dismissed) return;
+    animation!.removeStatusListener(listener);
+    if (!done.isCompleted) done.complete();
+  }
+  animation.addStatusListener(listener);
+  await done.future;
+}
 
 /// The app's home: tabs plus a floating navigation bar.
 class HomeShell extends StatefulWidget {
@@ -333,9 +359,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         if (mounted) await openChat(context, agent);
       case 'pick_model':
         if (!mounted) return;
-        unawaited(openChat(context, agent));
-        await Future<void>.delayed(const Duration(milliseconds: 350));
-        if (mounted) await showModelSheet(context, agent);
+        // The model sheet belongs over the chat, once its page transition has finished: a fixed wait both lagged behind
+        // a slow first frame and raced it. The transition is instant when animations are off (MOT-11).
+        late final ModalRoute<void> chatRoute;
+        unawaited(openChat(context, agent, onRoute: (route) => chatRoute = route));
+        await _routeSettled(chatRoute);
+        if (mounted && chatRoute.isCurrent) await showModelSheet(context, agent);
       case 'open_usage':
         if (mounted) await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => UsageScreen(agent: agent)));
       // "Tanya GripHub" while the panel may not show over other apps: the selection in a new chat, and the way to the
@@ -388,10 +417,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final tabs = [
-      _HomeTab(agent: agent, onSeeAll: () => setState(() => tab = 1), onNewChat: _newChat),
+      _HomeTab(agent: agent, active: tab == 0, onSeeAll: () => setState(() => tab = 1), onNewChat: _newChat),
       _ChatsTab(agent: agent, selecting: _chatsSelecting),
       SkillsScreen(agent: agent, embedded: true),
-      _ProjectsTab(agent: agent),
+      _ProjectsTab(agent: agent, active: tab == 3),
     ];
     // Back from Chats, Skills or Projects goes to Home, as in other apps; only Back from Home leaves the app.
     return PopScope(
@@ -824,8 +853,9 @@ const _quick = [
 ];
 
 class _HomeTab extends StatefulWidget {
-  const _HomeTab({required this.agent, required this.onSeeAll, required this.onNewChat});
+  const _HomeTab({required this.agent, required this.active, required this.onSeeAll, required this.onNewChat});
   final AgentController agent;
+  final bool active;
   final VoidCallback onSeeAll;
   final VoidCallback onNewChat;
 
@@ -904,16 +934,22 @@ class _HomeTabState extends State<_HomeTab> with BusyActions {
 
   @override
   Widget build(BuildContext context) {
+    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04). The
+    // ListenableBuilder stays in the tree either way so switching tabs does not recreate the body's scrollable.
+    return ListenableBuilder(
+      listenable: widget.active ? Listenable.merge([agent, agent.integrations, agent.features]) : _none,
+      builder: (context, _) => _body(context),
+    );
+  }
+
+  Widget _body(BuildContext context) {
     final p = context.palette;
     final text = Theme.of(context).textTheme;
-    return ListenableBuilder(
-      listenable: Listenable.merge([agent, agent.integrations, agent.features]),
-      builder: (context, _) {
-        final gh = agent.integrations.github;
-        final running = agent.features.runs.where((r) => r.active).length;
-        final name = (gh?.name ?? gh?.login ?? tr('friend')).split(' ').first;
-        final quick = _quick.where((q) => category == 'All' || q.category == category).toList();
-        return SafeArea(
+    final gh = agent.integrations.github;
+    final running = agent.features.runs.where((r) => r.active).length;
+    final name = (gh?.name ?? gh?.login ?? tr('friend')).split(' ').first;
+    final quick = _quick.where((q) => category == 'All' || q.category == category).toList();
+    return SafeArea(
           bottom: false,
           child: RefreshIndicator(
             onRefresh: () async => _refresh(),
@@ -1057,8 +1093,6 @@ class _HomeTabState extends State<_HomeTab> with BusyActions {
             ),
           ),
         );
-      },
-    );
   }
 }
 
@@ -1113,7 +1147,7 @@ class _ConnectCard extends StatelessWidget {
             style: FilledButton.styleFrom(
               backgroundColor: Colors.white,
               foregroundColor: const Color(0xFF111113),
-              minimumSize: const Size(0, 44),
+              minimumSize: const Size(0, Sizes.touch),
             ),
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(agent: agent))),
             child: Text(tr('Add API key')),
@@ -1277,12 +1311,16 @@ class _SessionRow extends StatelessWidget {
     required this.session,
     required this.workspace,
     required this.onTap,
+    this.match,
     this.onLongPress,
     this.selected,
     this.busy = false,
     this.finished = false,
   });
   final SessionSummary session;
+
+  /// The line of the chat that matched the search, when the match was inside its messages (host session_search).
+  final String? match;
 
   /// The agent finished in this chat while another chat was on screen, and it was not opened since (Fitur 8).
   final bool finished;
@@ -1337,11 +1375,12 @@ class _SessionRow extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     // A plain conversation has no folder; a coding chat names its project, or the workspace it works in
-                    // (the old "Quick chat": a coding chat too, so not to be read as one of the plain ones).
-                    chat ? tr('Chat') : folder ?? tr('Workspace'),
-                    maxLines: 1,
+                    // (the old "Quick chat": a coding chat too, so not to be read as one of the plain ones). A search
+                    // hit inside the messages says that line instead, so it is clear why the chat is listed.
+                    match ?? (chat ? tr('Chat') : folder ?? tr('Workspace')),
+                    maxLines: match == null ? 1 : 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontFamily: !chat && folder != null ? mono : null, fontSize: 12, color: p.muted),
+                    style: TextStyle(fontFamily: match == null && !chat && folder != null ? mono : null, fontSize: 12, color: p.muted),
                   ),
                 ],
               ),
@@ -1399,6 +1438,12 @@ class _ChatsTabState extends State<_ChatsTab> {
   late Future<List<SessionSummary>> sessions = widget.agent.listSessions();
   String query = '';
 
+  /// Chats whose words matched [query], by path, with the line that matched. Titles and folders are filtered on the
+  /// phone; what is inside the messages comes from the host (session_search) a moment after typing stops.
+  Map<String, String> _matches = const {};
+  Timer? _search;
+  int _searchAsk = 0;
+
   /// Which chats the list shows: 'all', 'chat' (plain conversations) or 'coding'.
   String _kind = 'all';
 
@@ -1408,7 +1453,30 @@ class _ChatsTabState extends State<_ChatsTab> {
   @override
   void dispose() {
     _query.dispose();
+    _search?.cancel();
     super.dispose();
+  }
+
+  void _searchChanged(String v) {
+    _search?.cancel();
+    final ask = ++_searchAsk;
+    setState(() {
+      query = v;
+      // A hit from the last query is not a hit for this one: rows would show a snippet that no longer matches.
+      if (_matches.isNotEmpty) _matches = const {};
+    });
+    final q = v.trim();
+    if (q.length < 2) return;
+    _search = Timer(const Duration(milliseconds: 250), () async {
+      List<({String path, String snippet})> found;
+      try {
+        found = await agent.features.searchSessions(q);
+      } catch (_) {
+        found = const [];
+      }
+      if (!mounted || ask != _searchAsk) return;
+      setState(() => _matches = {for (final f in found) f.path: f.snippet});
+    });
   }
 
   /// Paths of chats picked for deleting; selection mode is on while it is not empty.
@@ -1459,6 +1527,7 @@ class _ChatsTabState extends State<_ChatsTab> {
       final name = await showDialog<String>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: Text(tr('Rename chat')),
           content: TextField(controller: controller, autofocus: true, onSubmitted: (v) => Navigator.pop(context, v)),
           actions: [
@@ -1529,7 +1598,7 @@ class _ChatsTabState extends State<_ChatsTab> {
           final kind = mixed ? _kind : 'all';
           final all = talked
               .where((s) => kind == 'all' || s.isChat == (kind == 'chat'))
-              .where((s) => q.isEmpty || s.title.toLowerCase().contains(q) || s.cwd.toLowerCase().contains(q))
+              .where((s) => q.isEmpty || s.title.toLowerCase().contains(q) || s.cwd.toLowerCase().contains(q) || _matches.containsKey(s.path))
               .toList();
           final groups = <String, List<SessionSummary>>{};
           for (final s in all) {
@@ -1560,9 +1629,7 @@ class _ChatsTabState extends State<_ChatsTab> {
                   (_) => const SizedBox(height: 16),
                   (_) => TextField(
                     controller: _query,
-                    onChanged: (v) => setState(() {
-                      query = v;
-                    }),
+                    onChanged: _searchChanged,
                     decoration: InputDecoration(
                       hintText: tr('Search anything'),
                       prefixIcon: const Icon(LucideIcons.search, size: 18),
@@ -1608,6 +1675,7 @@ class _ChatsTabState extends State<_ChatsTab> {
                       (context) => _SessionRow(
                         session: s,
                         workspace: ws,
+                        match: _matches[s.path],
                         selected: selecting ? _selected.contains(s.path) : null,
                         busy: switchingTo == s.path,
                         finished: widget.agent.finishedUnseen.contains(s.path),
@@ -1653,8 +1721,9 @@ class _ChatsTabState extends State<_ChatsTab> {
 // Projects
 
 class _ProjectsTab extends StatefulWidget {
-  const _ProjectsTab({required this.agent});
+  const _ProjectsTab({required this.agent, required this.active});
   final AgentController agent;
+  final bool active;
 
   @override
   State<_ProjectsTab> createState() => _ProjectsTabState();
@@ -1663,13 +1732,49 @@ class _ProjectsTab extends StatefulWidget {
 class _ProjectsTabState extends State<_ProjectsTab> {
   String query = '';
 
+  /// Folders outside the workspace that a coding chat was opened in, newest first (FUNC-B-07).
+  List<ProjectInfo> _external = const [];
+
+  /// Why the last refresh failed. The list is a refresh away from being right; an empty state would say "no projects",
+  /// which is not what an unreachable host means.
+  Object? _error;
+
   AgentController get agent => widget.agent;
   Integrations get it => agent.integrations;
 
   @override
   void initState() {
     super.initState();
-    it.refreshProjects().catchError((_) {});
+    unawaited(_refresh());
+  }
+
+  @override
+  void didUpdateWidget(_ProjectsTab old) {
+    super.didUpdateWidget(old);
+    // A chat may have been opened in a folder outside the workspace since this tab was last looked at.
+    if (widget.active && !old.active) unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    if (mounted && _error != null) setState(() => _error = null);
+    try {
+      await it.refreshProjects();
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+      return;
+    }
+    try {
+      final external = await externalProjects(agent);
+      if (mounted) setState(() => _external = external);
+    } catch (_) {
+      // Offline or an older host: the workspace projects still show.
+    }
+  }
+
+  /// Whether [project] is inside the workspace; a folder opened from elsewhere is not ours to delete as a project.
+  bool _inWorkspace(ProjectInfo project) {
+    final workspace = agent.info['workspace'] as String? ?? '';
+    return workspace.isNotEmpty && (project.path == workspace || project.path.startsWith('$workspace/'));
   }
 
   /// The project being opened, from the tap until its chat is on screen (finding its latest chat is a round trip too).
@@ -1717,14 +1822,15 @@ class _ProjectsTabState extends State<_ProjectsTab> {
                     title: tr('Open'),
                     onTap: () => Navigator.pop(context, 'open'),
                   ),
-                  SettingsRow(
-                    icon: LucideIcons.trash2,
-                    color: context.palette.danger,
-                    title: tr('Delete project'),
-                    subtitle: tr('Removes the folder from this phone'),
-                    destructive: true,
-                    onTap: () => Navigator.pop(context, 'delete'),
-                  ),
+                  if (_inWorkspace(project))
+                    SettingsRow(
+                      icon: LucideIcons.trash2,
+                      color: context.palette.danger,
+                      title: tr('Delete project'),
+                      subtitle: tr('Removes the folder from this phone'),
+                      destructive: true,
+                      onTap: () => Navigator.pop(context, 'delete'),
+                    ),
                 ],
               ),
             ],
@@ -1739,16 +1845,27 @@ class _ProjectsTabState extends State<_ProjectsTab> {
 
   @override
   Widget build(BuildContext context) {
+    // An inactive tab keeps its built content, but does not listen: streaming must not rebuild it (PERF-04). The
+    // ListenableBuilder stays in the tree either way so switching tabs does not recreate the body's scrollable.
+    return ListenableBuilder(
+      listenable: widget.active ? Listenable.merge([it, agent]) : _none,
+      builder: (context, _) => _body(context),
+    );
+  }
+
+  Widget _body(BuildContext context) {
     final p = context.palette;
     final text = Theme.of(context).textTheme;
-    return ListenableBuilder(
-      listenable: Listenable.merge([it, agent]),
-      builder: (context, _) {
-        final projects = it.projects.where((x) => query.isEmpty || x.name.toLowerCase().contains(query)).toList();
-        return SafeArea(
+    // Sessions opened in a folder outside the workspace still belong here as projects (FUNC-B-07).
+    final seen = <String>{};
+    final projects = <ProjectInfo>[
+      for (final pr in [..._external, ...it.projects])
+        if (seen.add(pr.path) && (query.isEmpty || pr.name.toLowerCase().contains(query))) pr,
+    ];
+    return SafeArea(
           bottom: false,
           child: RefreshIndicator(
-            onRefresh: it.refreshProjects,
+            onRefresh: _refresh,
             child: CustomScrollView(
               slivers: [
                 SliverPadding(
@@ -1807,7 +1924,14 @@ class _ProjectsTabState extends State<_ProjectsTab> {
                     ],
                   ),
                 ),
-                if (projects.isEmpty)
+                if (_error != null && projects.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.all(40),
+                      child: ErrorNotice(error: _error, onRetry: _refresh, center: true),
+                    ),
+                  )
+                else if (projects.isEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.all(40),
@@ -1912,8 +2036,6 @@ class _ProjectsTabState extends State<_ProjectsTab> {
             ),
           ),
         );
-      },
-    );
   }
 }
 

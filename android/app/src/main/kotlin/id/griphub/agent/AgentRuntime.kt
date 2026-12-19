@@ -23,6 +23,7 @@ import java.util.zip.ZipInputStream
  */
 object AgentRuntime {
     private const val TAG = "AgentRuntime"
+    private val KEY_PATTERN = Regex("^[0-9a-fA-F]{64}$")
 
     interface Listener {
         fun onStdout(line: String)
@@ -34,6 +35,12 @@ object AgentRuntime {
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool()
+
+    /**
+     * One writer, in the order [send] was called: a cached pool per line let a later line's task take the stdin lock
+     * first, which reordered JSONL records (BUG-04). A single thread is a FIFO queue and still never blocks the UI.
+     */
+    private val writer = Executors.newSingleThreadExecutor()
     private var process: Process? = null
     private var stdin: OutputStream? = null
 
@@ -49,6 +56,21 @@ object AgentRuntime {
             "hostDir" to File(files, "agent").path,
             "nativeLibDir" to context.applicationInfo.nativeLibraryDir,
         )
+    }
+
+    /**
+     * The V8 old-space cap for this phone. A low-RAM device gets half of its small heap (a 1 GB cap on a 2 GB phone is
+     * most of what the OS will give us, so the host dies with the whole app); a bigger phone keeps the old 1 GB at
+     * most, scaled by what Android says the app may use.
+     */
+    private fun nodeHeapMb(context: Context): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memoryClass = am?.memoryClass ?: 512 // MiB the VM may use; a rough proxy for what the phone can spare
+        return if (am?.isLowRamDevice == true) {
+            (memoryClass / 2).coerceIn(128, 512)
+        } else {
+            (memoryClass * 2).coerceIn(512, 1024)
+        }
     }
 
     /**
@@ -72,7 +94,7 @@ object AgentRuntime {
         listOf(agentDir, workspace, tmp, gitTemplates, File(home, ".ssh")).forEach { it.mkdirs() }
         linkBinaries(nativeDir, bin, gitExec)
         val caFile = File(context.filesDir, "cacerts.pem")
-        exportTrustedCerts(caFile)
+        exportTrustedCerts(context, caFile)
 
         val env = linkedMapOf(
             "HOME" to home.path,
@@ -87,7 +109,7 @@ object AgentRuntime {
             "PI_SKIP_VERSION_CHECK" to "1",
             // GripHub AI Agent sends no telemetry; keep pi's install ping off even if a future version bundles it.
             "PI_TELEMETRY" to "0",
-            "NODE_OPTIONS" to "--max-old-space-size=1024",
+            "NODE_OPTIONS" to "--max-old-space-size=${nodeHeapMb(context)}",
             // The Termux builds look under /data/data/com.termux; point them at ours.
             "GIT_EXEC_PATH" to gitExec.path,
             "GIT_TEMPLATE_DIR" to gitTemplates.path,
@@ -112,8 +134,11 @@ object AgentRuntime {
     }
 
     @Synchronized
-    fun start(context: Context, extraEnv: Map<String, String> = emptyMap()) {
+    fun start(context: Context, storeKey: String, extraEnv: Map<String, String> = emptyMap()) {
         if (isRunning) return
+        // The master key is never put in the environment (SEC-01): the agent's own shells have the same UID and could
+        // read it from /proc/<pid>/environ. It goes over stdin as the first protocol record instead.
+        require(KEY_PATTERN.matches(storeKey)) { "the store key is not 64 hex characters" }
         val p = paths(context)
         val env = prepareEnvironment(context)
         val pb = ProcessBuilder(
@@ -123,8 +148,10 @@ object AgentRuntime {
         pb.environment().apply {
             putAll(env)
             putAll(extraEnv)
+            // An older app passed it this way; never let it through even if a caller still does.
+            remove("GRIPHUB_STORE_KEY")
         }
-        launch(pb)
+        launch(pb, storeKey)
     }
 
     /**
@@ -148,8 +175,19 @@ object AgentRuntime {
     }
 
     /** Starts the process and wires its output, errors and exit to the listener. */
-    private fun launch(pb: ProcessBuilder) {
+    private fun launch(pb: ProcessBuilder, storeKey: String? = null) {
         val proc = pb.start()
+        // The host reads this before `ready`, before any store: it is the first record on stdin.
+        if (storeKey != null) {
+            try {
+                proc.outputStream.write("{\"type\":\"store_key\",\"key\":\"$storeKey\"}\n".toByteArray())
+                proc.outputStream.flush()
+            } catch (e: Exception) {
+                proc.destroyForcibly()
+                // No key in the message: only that the host did not take it.
+                throw IllegalStateException("the agent host did not take the store key", e)
+            }
+        }
         process = proc
         stdin = proc.outputStream
         io.execute { pumpLines(proc.inputStream) { line -> main.post { listener?.onStdout(line) } } }
@@ -168,7 +206,7 @@ object AgentRuntime {
 
     fun send(line: String) {
         val out = stdin ?: throw IllegalStateException("agent is not running")
-        io.execute {
+        writer.execute {
             try {
                 synchronized(out) {
                     out.write((line + "\n").toByteArray())
@@ -251,16 +289,22 @@ object AgentRuntime {
     }
 
     /**
-     * Node only trusts its bundled Mozilla roots. Hand it everything Android
-     * trusts too (system and user-installed CAs), so TLS works behind the
-     * same proxies and VPNs the rest of the phone works behind.
+     * Node only trusts its bundled Mozilla roots and Android's system CAs. User-installed CAs are deliberately not
+     * exported by default (NET-02): Android apps do not trust them unless they opt in, and a user CA added by malware
+     * or a proxy profile would otherwise let Node read the router key and every other TLS answer. Set
+     * GRIPHUB_TRUST_USER_CAS=1 (or create <filesDir>/trust-user-cas) to include them, for an enterprise proxy the
+     * user really chose. Same for the git/curl bundle, which shares the file.
      */
-    private fun exportTrustedCerts(dest: File) {
+    private fun exportTrustedCerts(context: Context, dest: File) {
         try {
+            val trustUser = System.getenv("GRIPHUB_TRUST_USER_CAS") == "1" ||
+                File(context.filesDir, "trust-user-cas").exists()
             val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
             val encoder = Base64.getMimeEncoder(64, "\n".toByteArray())
             val pem = StringBuilder()
             for (alias in store.aliases()) {
+                // Android names user-installed roots "user:<subject>"; everything else in this store is a system root.
+                if (!trustUser && alias.startsWith("user:")) continue
                 val cert = store.getCertificate(alias) as? X509Certificate ?: continue
                 pem.append("-----BEGIN CERTIFICATE-----\n")
                     .append(encoder.encodeToString(cert.encoded))

@@ -187,8 +187,10 @@ void main() {
     test('a dev server the agent started on the server opens on the phone', () async {
       final port = await devServer('<h1>dev server</h1>');
       final url = (await agent.remote.devServerUrl(port))!;
-      expect(url, matches(RegExp(r'^http://127\.0\.0\.1:\d+/$')));
+      expect(url, matches(RegExp(r'^http://127\.0\.0\.1:\d+/[0-9a-f]{32}/$')));
       expect(await fetch(url), (200, '<h1>dev server</h1>'));
+      // The forward is a bare loopback port; the proxy in front of it is what requires the token (NET-07).
+      expect((await fetch('http://127.0.0.1:${Uri.parse(url).port}/')).$1, 403);
     });
   });
 }

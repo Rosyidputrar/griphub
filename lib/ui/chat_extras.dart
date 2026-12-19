@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -11,9 +12,11 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../agent/agent_client.dart';
 import '../agent/agent_controller.dart';
 import '../agent/agent_fs.dart';
+import '../agent/drafts.dart';
 import '../agent/features.dart';
 import '../agent/sent_attachments.dart';
 import '../agent/updater.dart' show formatBytes;
+import 'attachment_viewer.dart';
 import 'i18n.dart';
 import 'changes_screen.dart';
 import 'code_view.dart';
@@ -103,20 +106,32 @@ class LongPasteFormatter extends TextInputFormatter {
   }
 }
 
-/// Writes pasted text to a file and returns it as an attachment. Synchronous: it is a paste (kilobytes),
-/// and the chip should be there the moment the field stays empty.
+/// Writes pasted text to a file and returns it as an attachment. A small paste is written at once (the chip is there
+/// the moment the field stays empty); a large one is written off the UI thread, so it cannot block a frame. Readers
+/// that need the contents (the send path, a draft copy) wait with [Drafts.awaitWrite].
 Attachment pastedAttachment(String text) {
   final dir = Directory('${Directory.systemTemp.path}/griphub-paste/${DateTime.now().microsecondsSinceEpoch}')
     ..createSync(recursive: true);
-  final file = File('${dir.path}/$pastedName')..writeAsStringSync(text);
+  final file = File('${dir.path}/$pastedName')..createSync();
+  if (text.length <= _smallPasteChars) {
+    file.writeAsStringSync(text);
+  } else {
+    Drafts.trackWrite(file.path, file.writeAsString(text));
+  }
   return Attachment(file.path, pastedName, mime: 'text/plain');
 }
+
+/// A paste up to this size is written before returning: on a typical clipboard it is a few milliseconds, and the
+/// caller can read it straight away. Above it the write goes to the background.
+const _smallPasteChars = 64 * 1024;
+const _smallPasteBytes = 64 * 1024;
 
 /// What a pasted picture is called; the type decides the extension.
 const pastedImageStem = 'pasted-image';
 
 /// Writes a picture pasted from the keyboard (its bytes and type) to a file and returns it as an attachment, like
-/// [pastedAttachment] does for long text.
+/// [pastedAttachment] does for long text: small pictures land at once, screenshots of a few megabytes go to the
+/// background so the paste does not block a frame.
 Attachment pastedImageAttachment(Uint8List bytes, String mime) {
   final ext = switch (mime) {
     'image/jpeg' => 'jpg',
@@ -126,24 +141,38 @@ Attachment pastedImageAttachment(Uint8List bytes, String mime) {
   };
   final dir = Directory('${Directory.systemTemp.path}/griphub-paste/${DateTime.now().microsecondsSinceEpoch}')
     ..createSync(recursive: true);
-  final file = File('${dir.path}/$pastedImageStem.$ext')..writeAsBytesSync(bytes);
+  final file = File('${dir.path}/$pastedImageStem.$ext')..createSync();
+  if (bytes.length <= _smallPasteBytes) {
+    file.writeAsBytesSync(bytes);
+  } else {
+    Drafts.trackWrite(file.path, file.writeAsBytes(bytes));
+  }
   return Attachment(file.path, '$pastedImageStem.$ext', mime: mime);
 }
 
 /// The picture types a keyboard may paste into the composer.
 const pasteImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
+/// The biggest file sent at all, picture or not: past it the send would be slower than it is useful, so it is left out
+/// with a notice instead of disappearing into an upload in silence.
+const maxAttachmentBytes = 25 * 1024 * 1024;
+
+/// The biggest picture given to the model as a picture. A larger one still reaches it as a file (with a notice), never
+/// silently and never without the person knowing.
+const maxImageInlineBytes = 8 * 1024 * 1024;
+
 /// Pictures go to the model as images; other files are copied into the
 /// project's `.attachments/` folder and referenced by path in the message.
 /// Every attachment is ALSO copied there (with a unique name, so two
 /// same-named attachments never overwrite each other) and returned in
 /// [files], so the sent message can show it later. Unreadable files are
-/// skipped rather than failing the send.
+/// skipped rather than failing the send, and a file too large to send (or a
+/// picture too large to read into the model) is said in [notices].
 ///
 /// The attachments live on the phone ([Attachment.path]); the project folder is on the agent's machine ([fs]), so on
 /// a server they are uploaded ([onProgress], [cancel], and [onFile] naming the file being sent). A failed upload or a
 /// cancel throws: nothing is sent then.
-Future<({String text, List<Map<String, String>> images, List<SentAttachment> files})> preparePrompt(
+Future<({String text, List<Map<String, String>> images, List<SentAttachment> files, List<String> notices})> preparePrompt(
   String text,
   List<Attachment> attachments,
   String cwd,
@@ -155,18 +184,32 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
   final images = <Map<String, String>>[];
   final paths = <String>[];
   final files = <SentAttachment>[];
+  final notices = <String>[];
   final dir = '$cwd/.attachments';
   final stamp = DateTime.now().microsecondsSinceEpoch;
   final present = [
     for (final a in attachments)
-      if (File(a.path).existsSync()) a,
+      if (await _usable(a.path)) a,
   ];
   if (present.isNotEmpty) await fs.mkdir(dir);
   for (var i = 0; i < attachments.length; i++) {
     final a = attachments[i];
     final file = File(a.path);
-    if (!file.existsSync()) continue;
-    final target = '$dir/${stamp}_${i}_${a.name}';
+    if (!await _usable(a.path)) continue;
+    final length = await _fileSize(file);
+    if (length >= maxAttachmentBytes) {
+      notices.add(tr('Too large to send: {name} ({size}).').replaceAll('{name}', a.name).replaceAll('{size}', formatBytes(length)));
+      continue;
+    }
+    // The attachment's name becomes the last segment of the uploaded path: take its basename and refuse anything that
+    // could add a segment (SEC-04). The prefix already made traversal impossible; this keeps the rule local too.
+    final safe = safeFileName(a.name);
+    if (safe == null) {
+      notices.add(tr('Skipped attachment: {name} has an unusable name.').replaceAll('{name}', a.name));
+      continue;
+    }
+    final target = '$dir/${stamp}_${i}_$safe';
+    if (parentPath(target) != dir) continue; // the prefix and one safe segment can only land inside .attachments
     cancel?.check();
     onFile?.call(present.length > 1 ? '${a.name} · ${present.indexOf(a) + 1} ${tr('of')} ${present.length}' : a.name);
     try {
@@ -174,21 +217,43 @@ Future<({String text, List<Map<String, String>> images, List<SentAttachment> fil
     } on FileSystemException {
       continue; // unreadable on the phone
     }
-    final length = _fileSize(file);
     files.add((path: target, name: a.name, mime: a.imageMime ?? a.mime, size: length));
-    if (a.isImage && length >= 0 && length < 8 * 1024 * 1024) {
-      images.add({'type': 'image', 'data': base64Encode(await file.readAsBytes()), 'mimeType': a.imageMime!});
+    if (a.isImage && length >= 0 && length < maxImageInlineBytes) {
+      final bytes = await file.readAsBytes();
+      images.add({'type': 'image', 'data': await _base64Data(bytes), 'mimeType': a.imageMime!});
     } else {
       paths.add(target);
+      // Said out loud, not a silent fallback: the model sees the file, not the picture.
+      if (a.isImage && length >= maxImageInlineBytes) {
+        notices.add(
+          tr('{name} is too large to read as a picture ({size}); it was sent as a file.')
+              .replaceAll('{name}', a.name)
+              .replaceAll('{size}', formatBytes(length)),
+        );
+      }
     }
   }
   final note = paths.isEmpty ? '' : '\n\nAttached files:\n${paths.map((p) => '- $p').join('\n')}';
-  return (text: '$text$note'.trim(), images: images, files: files);
+  return (text: '$text$note'.trim(), images: images, files: files, notices: notices);
 }
 
-int _fileSize(File file) {
+/// Whether [path] is a readable file, waiting for a background paste write first if one is under way.
+Future<bool> _usable(String path) async {
+  await Drafts.awaitWrite(path);
+  return File(path).exists();
+}
+
+/// Above this size base64 runs in an isolate: a 8 MB photo is a frame's worth of work.
+const _base64InIsolateOver = 256 * 1024;
+
+Future<String> _base64Data(Uint8List bytes) =>
+    bytes.length > _base64InIsolateOver ? compute(_base64Of, bytes) : Future.value(_base64Of(bytes));
+
+String _base64Of(Uint8List bytes) => base64Encode(bytes);
+
+Future<int> _fileSize(File file) async {
   try {
-    return file.lengthSync();
+    return await file.length();
   } catch (_) {
     return -1;
   }
@@ -304,7 +369,14 @@ class AttachmentStrip extends StatelessWidget {
                 child: a.isPasted
                     ? GestureDetector(onTap: onOpen == null ? null : () => onOpen!(a), child: _PastedChip(attachment: a))
                     : a.isImage
-                    ? Image.file(File(a.path), width: 56, height: 56, fit: BoxFit.cover)
+                    ? Image.file(
+                        File(a.path),
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                        // 56 dp on screen, not the camera picture's 4000 px.
+                        cacheWidth: thumbWidth(context, 56),
+                      )
                     : Container(
                         width: 120,
                         height: 56,
@@ -470,6 +542,7 @@ Future<bool> confirmStopToSwitch(BuildContext context) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
       title: Text(tr('Stop the agent and switch?')),
       content: Text(
         tr('The agent is still working in this chat. Switching stops it; what it has done so far stays in the chat.'),
@@ -493,6 +566,20 @@ final rootMessenger = GlobalKey<ScaffoldMessengerState>();
 /// The app window's navigator (MaterialApp's).
 final rootNavigator = GlobalKey<NavigatorState>();
 
+/// Decoded-bitmap cache kept on a low-RAM phone: the default (100 MB, 1000 images) is what a 4 GB phone can spare.
+const _lowRamImageCacheBytes = 32 * 1024 * 1024;
+const _lowRamImageCacheCount = 120;
+
+/// Lowers the image cache on a phone Android calls low-RAM. Runs when the flag arrives (Settings, Appearance can set it
+/// too), and never raises it: the rich default stays for every other phone.
+void applyLowRamImageCache() {
+  if (!Appearance.instance.lowRamDevice) return;
+  final cache = PaintingBinding.instance.imageCache;
+  if (cache.maximumSizeBytes <= _lowRamImageCacheBytes) return;
+  cache.maximumSizeBytes = _lowRamImageCacheBytes;
+  cache.maximumSize = _lowRamImageCacheCount;
+}
+
 /// Covers every screen while Stop and switch waits for the agent to stop, so the wait is visible and nothing else can
 /// be tapped meanwhile; and says it when the agent did not stop in time (the switch then does not happen).
 class StopToSwitchOverlay extends StatefulWidget {
@@ -510,6 +597,9 @@ class _StopToSwitchOverlayState extends State<StopToSwitchOverlay> {
   @override
   void initState() {
     super.initState();
+    // The app's first frame is here: a low-RAM phone gets the smaller image cache from now on.
+    Appearance.instance.addListener(applyLowRamImageCache);
+    applyLowRamImageCache();
     _problems = widget.agent.switchProblems.stream.listen((m) {
       rootMessenger.currentState
         ?..hideCurrentSnackBar()
@@ -519,6 +609,7 @@ class _StopToSwitchOverlayState extends State<StopToSwitchOverlay> {
 
   @override
   void dispose() {
+    Appearance.instance.removeListener(applyLowRamImageCache);
     _problems.cancel();
     super.dispose();
   }
@@ -565,6 +656,7 @@ Future<bool> confirmBypass(BuildContext context) async =>
     await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text(tr('Bypass all permissions?')),
         content: Text(
           tr(
@@ -1297,6 +1389,7 @@ class _CheckCommandDialogState extends State<_CheckCommandDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: Text(tr('Check command')),
     content: Column(
       mainAxisSize: MainAxisSize.min,

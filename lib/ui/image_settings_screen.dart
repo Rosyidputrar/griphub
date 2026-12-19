@@ -4,8 +4,8 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_controller.dart';
 import '../agent/integrations.dart';
-import '../agent/pricing.dart';
 import 'errors.dart';
+import 'format.dart';
 import 'i18n.dart';
 import 'image_gen_screen.dart';
 import 'image_tool_card.dart';
@@ -21,8 +21,6 @@ const imageDefaultDailyCredits = 50.0;
 /// The most pictures one call may make (the host's IMAGE_MAX_PER_CALL_CAP).
 const imageMaxPerCallCap = 8;
 
-String _credits(double v) => '${localNumber(formatCredits(v))} ${tr('credits')}';
-
 /// One line for the Settings row: the limits in force.
 String imageLimitsSummary(AppSettings? s) {
   if (s != null && !s.imageAgentTool) return tr('The agent does not make pictures');
@@ -30,9 +28,9 @@ String imageLimitsSummary(AppSettings? s) {
   final day = s?.imageDailyCredits ?? imageDefaultDailyCredits;
   final per = s?.imageMaxPerCall ?? imageDefaultMaxPerCall;
   return [
-    auto == 0 ? tr('Always ask') : tr('Up to {n} without asking').replaceAll('{n}', _credits(auto)),
+    auto == 0 ? tr('Always ask') : tr('Up to {n} without asking').replaceAll('{n}', formatCreditsLabel(auto)),
     tr('{n} per request').replaceAll('{n}', '$per'),
-    day == 0 ? tr('No daily picture limit') : tr('{n} a day').replaceAll('{n}', _credits(day)),
+    day == 0 ? tr('No daily picture limit') : tr('{n} a day').replaceAll('{n}', formatCreditsLabel(day)),
   ].join(' • ');
 }
 
@@ -125,7 +123,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
           appBar: AppBar(title: Text(tr('Pictures'))),
           body: RefreshIndicator(
             onRefresh: () => Future.wait([it.refreshSettings(), _loadUsage(refresh: true)]),
-            child: ListView(
+            child: ContentWidth(child: ListView(
               padding: EdgeInsets.fromLTRB(16, 4, 16, compact ? 24 : 40),
               children: [
                 if (s != null && !s.hasImageSettings)
@@ -167,9 +165,9 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                               usage == null
                                   ? (_usageError ?? '…')
                                   : (day > 0
-                                            ? tr('{a} of {b} · {n} pictures').replaceAll('{b}', _credits(day))
+                                            ? tr('{a} of {b} · {n} pictures').replaceAll('{b}', formatCreditsLabel(day))
                                             : tr('{a} · {n} pictures'))
-                                        .replaceAll('{a}', _credits(usage.credits))
+                                        .replaceAll('{a}', formatCreditsLabel(usage.credits))
                                         .replaceAll('{n}', '${usage.count}'),
                               textAlign: TextAlign.end,
                               maxLines: 2,
@@ -194,7 +192,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                       Text(
                         (s?.dailyBudget ?? 0) > 0
                             ? tr('Also within the account\'s daily budget of {n} (Usage).')
-                                  .replaceAll('{n}', _credits(s!.dailyBudget))
+                                  .replaceAll('{n}', formatCreditsLabel(s!.dailyBudget))
                             : tr('Pictures also count toward the account\'s daily budget, when one is set (Usage).'),
                         style: text.bodySmall,
                       ),
@@ -239,7 +237,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                       title: tr('Cheapest'),
                       subtitle: cheapest == null
                           ? tr('Picked by the live prices on every request')
-                          : '${tr('Now')}: $cheapest${cheapestRate == null ? '' : ' · ${_credits(cheapestRate)}'}',
+                          : '${tr('Now')}: $cheapest${cheapestRate == null ? '' : ' · ${formatCreditsLabel(cheapestRate)}'}',
                       selected: model == 'auto',
                       onTap: () => _save({'imageModel': 'auto'}),
                     ),
@@ -248,7 +246,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                         title: m.id,
                         subtitle: m.credits == null
                             ? tr('Price not known')
-                            : tr('{n} per picture').replaceAll('{n}', _credits(m.credits!)),
+                            : tr('{n} per picture').replaceAll('{n}', formatCreditsLabel(m.credits!)),
                         selected: model == m.id,
                         onTap: () => _save({'imageModel': m.id}),
                       ),
@@ -271,7 +269,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                   key: const ValueKey('auto'),
                   value: s?.imageAutoCredits ?? imageDefaultAutoCredits,
                   presets: const [5, 10, 25],
-                  format: _credits,
+                  format: formatCreditsLabel,
                   hint: tr('Credits, e.g. 15'),
                   decimals: true,
                   max: 100000,
@@ -312,7 +310,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                   key: const ValueKey('day'),
                   value: day,
                   presets: const [25, 50, 100],
-                  format: _credits,
+                  format: formatCreditsLabel,
                   hint: tr('Credits, e.g. 40'),
                   decimals: true,
                   max: 100000,
@@ -353,7 +351,7 @@ class _ImageSettingsScreenState extends State<ImageSettingsScreen> {
                   ],
                 ),
               ],
-            ),
+            )),
           ),
         );
       },

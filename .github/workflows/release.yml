@@ -41,6 +41,7 @@ on:
       - "docs/**"
       - "store/**"
       - "fastlane/**"
+      - "test/**"
       - "**.md"
   # Pull requests get the same build, without publishing, so a broken build shows up before merging.
   pull_request:
@@ -49,6 +50,7 @@ on:
       - "docs/**"
       - "store/**"
       - "fastlane/**"
+      - "test/**"
       - "**.md"
   workflow_dispatch:
 
@@ -66,7 +68,7 @@ env:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.name }}
@@ -142,12 +144,16 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: agent/package-lock.json
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
+          # Pinned to the version every test/golden was verified on (and the stable channel at audit
+          # time): `channel: stable` alone meant each release built with whatever stable had become
+          # that day. Flutter 3.50.3 also keeps compileSdk/targetSdk 36.
+          flutter-version: "3.50.3"
           channel: stable
           cache: true
 
@@ -163,7 +169,7 @@ jobs:
 
       - name: Native runtime
         run: |
-          pip install lief
+          pip install --require-hashes -r tool/requirements.txt
           python tool/bundle_runtime.py
 
       - name: Agent host
@@ -172,18 +178,30 @@ jobs:
           npm ci
           node build.mjs
 
+      # A release is gated on the same tests as test.yml: nothing is built or published unless they pass.
+      - name: Test agent host
+        working-directory: agent
+        run: |
+          npm ci
+          npm test
+
+      - name: Test app
+        run: |
+          flutter pub get
+          # Infos are already noisy on the current stable (material.dart deprecations);
+          # errors and warnings still fail the gate.
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      # A pull request never gets the signing key: its build uses -PallowDebugSigning=true below.
       - name: Signing key
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          # Pull requests from forks get no secrets; their build falls back to the debug key.
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::No signing secrets for this pull request; building with the debug key"
-            exit 0
-          fi
           for s in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [ -z "${!s}" ]; then echo "::error::Repository secret $s is missing"; exit 1; fi
           done
@@ -198,13 +216,17 @@ jobs:
           } > android/key.properties
 
       - name: Build APKs
+        env:
+          # PRs have no key.properties; Gradle refuses a release build without the debug opt-in.
+          SIGNING_ARGS: ${{ github.event_name == 'pull_request' && '-PallowDebugSigning=true' || '' }}
         run: |
           flutter pub get
           flutter build apk --flavor full --release --split-per-abi \
             --target-platform android-arm,android-arm64,android-x64 \
             --build-name "${{ steps.version.outputs.name }}" \
             --build-number "${{ steps.version.outputs.code }}" \
-            --dart-define=UPDATE_REPO=${{ env.RELEASES_REPO }}
+            --dart-define=UPDATE_REPO=${{ env.RELEASES_REPO }} \
+            $SIGNING_ARGS
 
       - name: Collect APKs
         run: |
@@ -218,6 +240,34 @@ jobs:
           done
           (cd release && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh release
+
+      # A release whose APKs are not signed with the release key must never be published.
+      - name: Verify release signature
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          apksigner=$(ls -1 "$sdk"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$apksigner" ]; then echo "::error::apksigner was not found in the Android SDK"; exit 1; fi
+          # Normalize fingerprints (drop colons/whitespace, uppercase) before comparing.
+          expected=$(keytool -list -v -keystore "$RUNNER_TEMP/release.jks" \
+            -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" \
+            | sed -n 's/^[[:space:]]*SHA256: *//p' | head -n 1 \
+            | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')
+          if [ -z "$expected" ]; then echo "::error::Could not read the release certificate fingerprint"; exit 1; fi
+          for apk in release/*.apk; do
+            actual=$("$apksigner" verify --print-certs "$apk" \
+              | sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' | head -n 1 \
+              | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')
+            if [ -z "$actual" ]; then echo "::error::$apk has no APK signature"; exit 1; fi
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$apk is debug-signed or signed with another key (got $actual, expected $expected)"
+              exit 1
+            fi
+            echo "$apk: signed with the release key"
+          done
 
       - name: Upload build
         if: github.event_name == 'pull_request'
@@ -262,7 +312,7 @@ jobs:
   finalize:
     if: github.event_name != 'pull_request'
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write

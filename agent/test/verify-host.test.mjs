@@ -245,6 +245,25 @@ test("Try again after an error continues the same task: its changes are still ve
 	assert.equal(ev[0].evidence.status, "passed");
 });
 
+test("Try again after the chat was rebuilt (a setting changed) still verifies the task's changes", async (t) => {
+	// The open chat is rebuilt while idle (a setting, an MCP server, the starter skills coming up after start). Between
+	// the error and Try again that used to lose where the task began, so its changes were never verified.
+	const h = await host(t, { MOCK_TOOL: bash("echo extra > notes.txt"), MOCK_FAIL_CHAT: "2" });
+	approveAll(h, t);
+	await h.call("new_session", { cwd: project(h.ws) });
+	await h.turn("Tambah notes.txt");
+	assert.equal((await evidence(h)).length, 0, "the failed turn ended without evidence");
+	// Turning the image tool off and on again rebuilds the open chat each time (host.ts settings_set).
+	await h.call("settings_set", { settings: { imageAgentTool: false } });
+	await h.call("settings_set", { settings: { imageAgentTool: true } });
+	const done = h.records.length;
+	await h.call("retry");
+	await h.until((r) => r.type === "agent_done" && h.records.indexOf(r) >= done && !r.retrying, 30_000, "the retry");
+	const ev = await evidence(h);
+	assert.equal(ev.length, 1, "measured from where the task began, across the rebuild");
+	assert.equal(ev[0].evidence.status, "passed");
+});
+
 // --- Review findings: tests weakened by the task itself, setups that change, the folder that cannot be measured, the
 // environment the check runs in.
 
@@ -274,7 +293,9 @@ test("a test script changed by the task is not run at all, and says why", async 
 	assert.deepEqual(ev[0].evidence.testsTouched, ["package.json (test)"]);
 	assert.equal(ev[0].evidence.exitCode, null);
 	assert.ok(!h.records.some((r) => r.type === "verify" && r.phase === "running"), "nothing ran");
-	assert.ok(!h.records.some((r) => r.type === "approval"), "nothing to approve: nothing runs");
+	// The agent's own `node -e` now asks (AGT-03); this asserts the project's check was not offered, not that the turn
+	// asked nothing at all.
+	assert.ok(!h.records.some((r) => r.type === "approval" && /project's own test command/.test(r.reason ?? "")), "nothing to approve: nothing runs");
 });
 
 test("tests in a folder that .gitignore names are still watched", async (t) => {

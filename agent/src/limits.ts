@@ -17,6 +17,9 @@ export const MAX_TOOL_CALLS = 150;
 const GRACE_CALLS = 10;
 /** bash commands that name no timeout of their own stop after this long. */
 export const BASH_TIMEOUT_SECONDS = 600;
+/** Text one tool result may return to the model, in characters and in bytes (AGT-10). */
+export const MAX_TOOL_OUTPUT_CHARS = 60_000;
+export const MAX_TOOL_OUTPUT_BYTES = 200_000;
 
 export interface LimitsHooks {
 	/** The daily-budget refusal, or null while there is budget left. */
@@ -65,13 +68,36 @@ export function limitsExtension(hooks: LimitsHooks) {
 		});
 
 		// The budget used to be checked only when a prompt starts, so one long request could spend far past it.
-		pi.on("turn_end", (_event, ctx) => {
+		// Checked before each model request now, so a run stops before paying for another turn (AGT-10); turn_end stays
+		// as the fallback for a request that was already in flight when the budget ran out.
+		const budgetReached = (ctx: { abort(): void }) => {
 			if (overBudget) return;
 			const error = hooks.budgetError();
 			if (!error) return;
 			overBudget = true;
 			hooks.stopped(error);
 			ctx.abort();
+		};
+		pi.on("before_provider_request", (_event, ctx) => budgetReached(ctx));
+		pi.on("turn_end", (_event, ctx) => budgetReached(ctx));
+
+		// One page or one MCP server can return far more text than a turn needs; cap it before the model sees it. The
+		// cap is per text block (pictures stay), below the room a framed untrusted block needs, and says how much was
+		// cut so the model can ask for less.
+		pi.on("tool_result", (event) => {
+			let changed = false;
+			const content = event.content.map((part) => {
+				if (part.type !== "text" || typeof part.text !== "string") return part;
+				let keep = Math.min(part.text.length, MAX_TOOL_OUTPUT_CHARS);
+				while (keep > 0 && Buffer.byteLength(part.text.slice(0, keep), "utf8") > MAX_TOOL_OUTPUT_BYTES) {
+					keep = Math.floor(keep * 0.9);
+				}
+				if (keep === part.text.length) return part;
+				changed = true;
+				const cut = part.text.length - keep;
+				return { ...part, text: `${part.text.slice(0, keep)}\n[tool output cut: ${cut} more characters]` };
+			});
+			return changed ? { content } : undefined;
 		});
 	};
 }

@@ -6,6 +6,7 @@ import '../agent/agent_controller.dart';
 import '../agent/features.dart';
 import '../agent/integrations.dart';
 import 'accounts_screen.dart';
+import 'chat_screen.dart';
 import 'errors.dart';
 import 'git_screen.dart';
 import 'kit.dart';
@@ -13,6 +14,14 @@ import 'sheet.dart';
 import 'task_log.dart';
 import 'i18n.dart';
 import 'theme.dart';
+
+/// Leaves the repository screen and opens [agent]'s chat on the root route. The navigator is taken while [context] is
+/// still alive: the screen is popped first, and its own context must not be used after that.
+Future<void> openRepoChat(BuildContext context, AgentController agent) async {
+  final nav = Navigator.of(context);
+  nav.popUntil((r) => r.isFirst);
+  await nav.push(MaterialPageRoute(builder: (_) => ChatScreen(agent: agent)));
+}
 
 /// Pick a GitHub repository, clone it into the workspace and start a session in it.
 class ReposScreen extends StatefulWidget {
@@ -56,7 +65,7 @@ class _ReposScreenState extends State<ReposScreen> {
     );
     if (path == null || !mounted) return;
     if (!await widget.agent.newSession(dir: path)) return;
-    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    if (mounted) await openRepoChat(context, widget.agent);
   }
 
   @override
@@ -94,7 +103,7 @@ class _ReposScreenState extends State<ReposScreen> {
                 ),
               ),
             )
-          : Column(
+          : ContentWidth(child: Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -140,7 +149,7 @@ class _ReposScreenState extends State<ReposScreen> {
                   ),
                 ),
               ],
-            ),
+            )),
     );
   }
 }
@@ -260,8 +269,8 @@ class _RepoActionsSheetState extends State<RepoActionsSheet> {
     final s = await showSheet<GitStatus>(
       context: context,
       isScrollControlled: true,
-      // Already fetched when this sheet opened.
-      builder: (_) => BranchSheet(features: widget.features, dir: widget.dir, fetch: _status == null),
+      // BranchSheet fetches the remote itself, so the list matches GitHub.
+      builder: (_) => BranchSheet(features: widget.features, dir: widget.dir),
     );
     if (s != null && mounted) setState(() => _status = s);
   }

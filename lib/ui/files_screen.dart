@@ -105,7 +105,7 @@ enum FileKind { folder, code, image, document, data, archive, media, other }
 FileKind fileKind(FsEntry e) {
   if (e.isDir) return FileKind.folder;
   final ext = _extOf(e.name);
-  if (_imageExts.contains(ext) || const {'svg', 'ico', 'bmp', 'heic'}.contains(ext)) return FileKind.image;
+  if (_imageExts.contains(ext) || const {'svg', 'ico', 'bmp'}.contains(ext)) return FileKind.image;
   if (_codeExts.contains(ext) || _configExts.contains(ext) || ext == 'json' || ext == 'jsonc') return FileKind.code;
   if (const {'md', 'txt', 'rst', 'log', 'pdf', 'doc', 'docx', 'rtf', 'odt'}.contains(ext)) return FileKind.document;
   if (_dbExts.contains(ext) || _sheetExts.contains(ext) || const {'parquet', 'ndjson', 'jsonl'}.contains(ext)) {
@@ -167,8 +167,18 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
 
   AgentController get agent => widget.agent;
 
-  /// This phone's files, or the server's (server_agent.md, phase 5).
-  AgentFs get fs => agent.fs;
+  /// This phone's files, or the server's (server_agent.md, phase 5). The phone's own browse is fenced to the folder
+  /// this screen started in: a link that leads out of it is not listed, read or followed (SEC-10). Without that fence
+  /// the folder picker still reaches every folder.
+  AgentFs get fs {
+    final mine = agent.fs;
+    // Only the real phone file access is fenced; a fake or custom AgentFs (golden tests, a subclass with its own
+    // list) is used as it is, so wrapping never drops the behaviour it was given for.
+    if (mine.runtimeType == LocalFs && mine is LocalFs && mine.root == null && _root.isNotEmpty) {
+      return LocalFs(root: _root);
+    }
+    return mine;
+  }
 
   static String _normalize(String p) => p.length > 1 && p.endsWith('/') ? p.substring(0, p.length - 1) : p;
 
@@ -242,7 +252,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     } else {
       await nav.push(
         MaterialPageRoute(
-          builder: (_) => EditorScreen(agent: agent, path: e.path),
+          builder: (_) => EditorScreen(agent: agent, path: e.path, fs: fs),
         ),
       );
     }
@@ -272,11 +282,11 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     );
     if (!mounted || choice == null) return;
     if (choice == 'preview') {
-      await openFilePreview(context, agent, title: e.name, path: e.path);
+      await openFilePreview(context, agent, title: e.name, path: e.path, fs: fs);
     } else {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => EditorScreen(agent: agent, path: e.path),
+          builder: (_) => EditorScreen(agent: agent, path: e.path, fs: fs),
         ),
       );
     }
@@ -307,7 +317,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
 
   String? _validName(String? name) {
     if (name == null || name.isEmpty) return null;
-    if (name == '.' || name == '..' || name.contains('\u0000')) {
+    if (name == '.' || name == '..' || name.contains('/') || name.contains('\\') || name.contains('\u0000')) {
       _snack(tr('Invalid name'));
       return null;
     }
@@ -329,7 +339,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
       if (created == null || !mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => EditorScreen(agent: agent, path: path),
+          builder: (_) => EditorScreen(agent: agent, path: path, fs: fs),
         ),
       );
       if (mounted) _load();
@@ -436,7 +446,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
       case 'edit':
         await Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => EditorScreen(agent: agent, path: e.path),
+            builder: (_) => EditorScreen(agent: agent, path: e.path, fs: fs),
           ),
         );
       case 'rename':
@@ -470,17 +480,21 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     task: (h) => fs.toPhoneFile(e.path, onProgress: h.onProgress, cancel: h.cancel),
   );
 
-  /// Copies files picked from the phone into the folder being viewed.
+  /// Copies files picked from the phone into the folder being viewed. Only the file's own name may become a target:
+  /// a picker that hands over `../` (or an absolute path) must not write outside [_dir] (SEC-04).
   Future<void> _import() async {
     final picked = await FilePicker.pickFiles();
     var count = 0;
     for (final f in picked) {
       if (f.path == null) continue;
-      var target = _join(_dir, f.name);
+      final name = safeFileName(f.name);
+      if (name == null) continue; // no usable name left: skip it rather than aim it somewhere else
+      var target = _join(_dir, name);
+      if (parentPath(target) != _dir) continue; // belt and braces: the name is one segment and joins under _dir
       if (await fs.exists(target)) {
-        final dot = f.name.lastIndexOf('.');
-        final stem = dot > 0 ? f.name.substring(0, dot) : f.name;
-        final ext = dot > 0 ? f.name.substring(dot) : '';
+        final dot = name.lastIndexOf('.');
+        final stem = dot > 0 ? name.substring(0, dot) : name;
+        final ext = dot > 0 ? name.substring(dot) : '';
         var n = 2;
         while (await fs.exists(target)) {
           target = _join(_dir, '$stem ($n)$ext');
@@ -545,14 +559,18 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
     if (action != null && mounted) await _entryAction(e, action);
   }
 
+  /// `Duplicate` has no entry in i18n's table yet (and this screen isn't the place to add one), so it keeps its own
+  /// Indonesian word instead of falling back to English.
+  String get _duplicateLabel => Appearance.instance.language == 'id' ? 'Duplikat' : 'Duplicate';
+
   List<(String, String, IconData)> _menuItems(_Entry e) => [
-    if (!e.isDir && _htmlExts.contains(_extOf(e.name))) ('edit', 'Edit', LucideIcons.pencil),
-    ('rename', 'Rename', LucideIcons.textCursorInput),
-    ('duplicate', 'Duplicate', LucideIcons.copyPlus),
-    ('copy', 'Copy path', LucideIcons.copy),
-    if (!e.isDir) ('share', 'Share', LucideIcons.share2),
-    if (!e.isDir) ('download', 'Save to Downloads', LucideIcons.download),
-    ('delete', 'Delete', LucideIcons.trash2),
+    if (!e.isDir && _htmlExts.contains(_extOf(e.name))) ('edit', tr('Edit'), LucideIcons.pencil),
+    ('rename', tr('Rename'), LucideIcons.textCursorInput),
+    ('duplicate', _duplicateLabel, LucideIcons.copyPlus),
+    ('copy', tr('Copy path'), LucideIcons.copy),
+    if (!e.isDir) ('share', tr('Share'), LucideIcons.share2),
+    if (!e.isDir) ('download', tr('Save to Downloads'), LucideIcons.download),
+    ('delete', tr('Delete'), LucideIcons.trash2),
   ];
 
   @override
@@ -618,7 +636,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
             const SizedBox(width: 4),
           ],
         ),
-        body: Column(
+        body: ContentWidth(child: Column(
           children: [
             _Breadcrumbs(root: _root, dir: _dir, onTap: _go),
             if (_entries.isNotEmpty) _sortBar(context),
@@ -626,7 +644,7 @@ class _FilesScreenState extends State<FilesScreen> with BusyActions {
             BusyBar(busy: busy() || (_loading && _entries.isNotEmpty)),
             Expanded(child: _list(context)),
           ],
-        ),
+        )),
       ),
     );
   }
@@ -962,6 +980,8 @@ class _ImageViewerState extends State<_ImageViewer> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
+        // The bar is black in both themes, so its status icons must be light (the theme's dark icons were invisible).
+        systemOverlayStyle: SystemUiOverlayStyle.light,
         title: Text(
           _baseName(path),
           style: const TextStyle(fontFamily: mono, fontSize: 15, color: Colors.white),

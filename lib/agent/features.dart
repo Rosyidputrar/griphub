@@ -251,10 +251,11 @@ class SlashCommand {
 /// dev servers, run updates) are kept here for the UI to watch.
 class Features extends ChangeNotifier {
   Features(this.client) {
-    client.records.listen(_onRecord);
+    _records = client.records.listen(_onRecord);
   }
 
   final AgentClient client;
+  late final StreamSubscription<Map<String, dynamic>> _records;
   final _taskLines = StreamController<Map<String, dynamic>>.broadcast();
   int _nextTask = 1;
 
@@ -423,6 +424,18 @@ class Features extends ChangeNotifier {
       (await client.call<List>('fork_points'))
           .map((e) => (entryId: (e as Map)['entryId'] as String, text: e['text'] as String))
           .toList();
+
+  /// Makes the project's `.attachments` folder and keeps it out of git (its own exclude file), so copies sent with a
+  /// message never show as changes or land in a commit.
+  Future<void> prepareAttachments({String? dir}) => client.call('attachments_prepare', {'dir': ?dir});
+
+  /// Chats whose messages mention [query], with a line from the transcript. The list's title filter stays on the phone;
+  /// the words inside the chats are searched on the host.
+  Future<List<({String path, String snippet})>> searchSessions(String query) async =>
+      (await client.call<List>('session_search', {'query': query})).map((e) {
+        final m = _m(e);
+        return (path: m['path'] as String, snippet: m['snippet'] as String? ?? '');
+      }).toList();
 
   // Checkpoints ---------------------------------------------------------------
   Future<List<CheckpointInfo>> checkpoints({String? dir}) async =>
@@ -611,6 +624,7 @@ class Features extends ChangeNotifier {
 
   @override
   void dispose() {
+    _records.cancel();
     _taskLines.close();
     done.close();
     runFinished.close();

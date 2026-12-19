@@ -12,6 +12,7 @@ import '../agent/models.dart';
 import 'errors.dart';
 import 'griphub_screen.dart';
 import '../agent/pricing.dart';
+import 'attachment_viewer.dart';
 import 'i18n.dart';
 import 'kit.dart';
 import 'theme.dart';
@@ -369,210 +370,252 @@ class _ImageGenScreenState extends State<ImageGenScreen> {
       ),
       body: _loading
           ? const Center(child: BusySpinner.page())
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-              children: [
-                if (!_hasKey) ...[
-                  SurfaceCard(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(tr('Connect GripHub first'), style: text.titleMedium),
-                        const SizedBox(height: 6),
-                        Text(
-                          tr('Image generation uses the same GripHub API key as chat. Add it once, then come back here.'),
-                          style: text.bodyMedium?.copyWith(color: p.muted),
+          : ContentWidth(child: CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  // A sliver list, so the History grid below can be a lazy sliver of its own instead of a
+                  // shrink-wrapped grid inside a list (which built and decoded every tile up front).
+                  padding: EdgeInsets.fromLTRB(20, 20, 20, _history.isEmpty ? 32 : 0),
+                  sliver: SliverList.list(
+                    children: [
+                      if (!_hasKey) ...[
+                        SurfaceCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(tr('Connect GripHub first'), style: text.titleMedium),
+                              const SizedBox(height: 6),
+                              Text(
+                                tr('Image generation uses the same GripHub API key as chat. Add it once, then come back here.'),
+                                style: text.bodyMedium?.copyWith(color: p.muted),
+                              ),
+                              const SizedBox(height: 14),
+                              PrimaryButton(
+                                label: tr('Add API key'),
+                                icon: LucideIcons.keyRound,
+                                onPressed: () async {
+                                  final ok = await Navigator.of(context).push<bool>(
+                                    MaterialPageRoute(builder: (_) => GripHubScreen(agent: agent)),
+                                  );
+                                  if (ok == true) _load();
+                                },
+                              ),
+                            ],
+                          ),
                         ),
+                        const SizedBox(height: 22),
+                      ],
+                      Text(tr('Prompt'), style: text.titleSmall),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: _prompt,
+                        minLines: 3,
+                        maxLines: 6,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: InputDecoration(
+                          hintText: tr('A blue paper plane, flat icon'),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.lg)),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        tr('Generation takes 20–120 seconds. You are billed per image, only when it succeeds.'),
+                        style: text.bodySmall?.copyWith(color: p.muted),
+                      ),
+                      const SizedBox(height: 20),
+                      Text(tr('Model'), style: text.titleSmall),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        // The chips' touch boxes are 4 dp taller than they look.
+                        runSpacing: 4,
+                        children: [
+                          for (final m in _models)
+                            _OptionChip(
+                              label: m.credits == null
+                                  ? m.name
+                                  : '${m.name} · ${tr('{n} credits').replaceAll('{n}', localNumber(formatCredits(m.credits!)))}',
+                              selected: !_custom && _model == m.id,
+                              onTap: _busy
+                                  ? null
+                                  : () => setState(() {
+                                        _model = m.id;
+                                        _custom = false;
+                                      }),
+                            ),
+                          _OptionChip(
+                            label: tr('Custom'),
+                            selected: _custom,
+                            onTap: _busy ? null : () => setState(() => _custom = true),
+                          ),
+                        ],
+                      ),
+                      if (_custom) ...[
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _customModel,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          style: const TextStyle(fontFamily: mono, fontSize: 13),
+                          decoration: InputDecoration(
+                            labelText: tr('Model id'),
+                            hintText: 'gpt-image',
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.lg)),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 20),
+                      Text(tr('Size'), style: text.titleSmall),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        // The chips' touch boxes are 4 dp taller than they look.
+                        runSpacing: 4,
+                        children: [
+                          for (final s in _sizes)
+                            _OptionChip(
+                              label: s.$2,
+                              selected: _size == s.$1,
+                              onTap: _busy ? null : () => setState(() => _size = s.$1),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 22),
+                      PrimaryButton(
+                        label: tr('Generate image'),
+                        icon: LucideIcons.image,
+                        busy: _busy,
+                        onPressed: (_busy || !_hasKey) ? null : () => _generate(),
+                      ),
+                      if (_busy) ...[
                         const SizedBox(height: 14),
-                        PrimaryButton(
-                          label: tr('Add API key'),
-                          icon: LucideIcons.keyRound,
-                          onPressed: () async {
-                            final ok = await Navigator.of(context).push<bool>(
-                              MaterialPageRoute(builder: (_) => GripHubScreen(agent: agent)),
-                            );
-                            if (ok == true) _load();
-                          },
+                        const LinearProgressIndicator(),
+                        const SizedBox(height: 8),
+                        Text(
+                          '${_elapsedLabel()} · ${tr('Generating… this usually takes 20–120 seconds.')}',
+                          style: text.bodySmall?.copyWith(color: p.muted),
                         ),
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                ],
-                Text(tr('Prompt'), style: text.titleSmall),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _prompt,
-                  minLines: 3,
-                  maxLines: 6,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: InputDecoration(
-                    hintText: tr('A blue paper plane, flat icon'),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.lg)),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  tr('Generation takes 20–120 seconds. You are billed per image, only when it succeeds.'),
-                  style: text.bodySmall?.copyWith(color: p.muted),
-                ),
-                const SizedBox(height: 20),
-                Text(tr('Model'), style: text.titleSmall),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  // The chips' touch boxes are 4 dp taller than they look.
-                  runSpacing: 4,
-                  children: [
-                    for (final m in _models)
-                      _OptionChip(
-                        label: m.credits == null
-                            ? m.name
-                            : '${m.name} · ${tr('{n} credits').replaceAll('{n}', localNumber(formatCredits(m.credits!)))}',
-                        selected: !_custom && _model == m.id,
-                        onTap: _busy
-                            ? null
-                            : () => setState(() {
-                                  _model = m.id;
-                                  _custom = false;
-                                }),
-                      ),
-                    _OptionChip(
-                      label: tr('Custom'),
-                      selected: _custom,
-                      onTap: _busy ? null : () => setState(() => _custom = true),
-                    ),
-                  ],
-                ),
-                if (_custom) ...[
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _customModel,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    style: const TextStyle(fontFamily: mono, fontSize: 13),
-                    decoration: InputDecoration(
-                      labelText: tr('Model id'),
-                      hintText: 'gpt-image',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.lg)),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                Text(tr('Size'), style: text.titleSmall),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  // The chips' touch boxes are 4 dp taller than they look.
-                  runSpacing: 4,
-                  children: [
-                    for (final s in _sizes)
-                      _OptionChip(
-                        label: s.$2,
-                        selected: _size == s.$1,
-                        onTap: _busy ? null : () => setState(() => _size = s.$1),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 22),
-                PrimaryButton(
-                  label: tr('Generate image'),
-                  icon: LucideIcons.image,
-                  busy: _busy,
-                  onPressed: (_busy || !_hasKey) ? null : () => _generate(),
-                ),
-                if (_busy) ...[
-                  const SizedBox(height: 14),
-                  const LinearProgressIndicator(),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${_elapsedLabel()} · ${tr('Generating… this usually takes 20–120 seconds.')}',
-                    style: text.bodySmall?.copyWith(color: p.muted),
-                  ),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(_error!, style: text.bodySmall?.copyWith(color: p.danger)),
-                ],
-                if (_result != null) ...[
-                  const SizedBox(height: 22),
-                  SurfaceCard(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        AspectRatio(
-                          aspectRatio: _aspect,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(Radii.lg),
-                            child: Image.memory(_result!, fit: BoxFit.cover),
-                          ),
-                        ),
+                      if (_error != null) ...[
                         const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: () async {
-                                  final path = _resultFile != null && _imagesDir != null
-                                      ? '${_imagesDir!.path}/$_resultFile'
-                                      : await _writeTemp(_result!, 'griphub-image.png');
-                                  if (path != null) await _saveToDownloads(path);
-                                },
-                                icon: const Icon(LucideIcons.download, size: 16),
-                                label: Text(tr('Save')),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: () async {
-                                  final path = _resultFile != null && _imagesDir != null
-                                      ? '${_imagesDir!.path}/$_resultFile'
-                                      : await _writeTemp(_result!, 'griphub-image.png');
-                                  if (path != null) await _share(path);
-                                },
-                                icon: const Icon(LucideIcons.share2, size: 16),
-                                label: Text(tr('Share')),
-                              ),
-                            ),
-                          ],
-                        ),
+                        Text(_error!, style: text.bodySmall?.copyWith(color: p.danger)),
                       ],
-                    ),
-                  ),
-                ],
-                if (_history.isNotEmpty) ...[
-                  SectionLabel(tr('History')),
-                  GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3,
-                      crossAxisSpacing: 8,
-                      mainAxisSpacing: 8,
-                    ),
-                    itemCount: _history.length,
-                    itemBuilder: (context, i) {
-                      final item = _history[i];
-                      final dir = _imagesDir;
-                      if (dir == null) return const SizedBox.shrink();
-                      return GestureDetector(
-                        onTap: () => _openHistory(item),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(Radii.md),
-                          child: Image.file(
-                            File('${dir.path}/${item.file}'),
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Container(color: p.surface),
+                      if (_result != null) ...[
+                        const SizedBox(height: 22),
+                        SurfaceCard(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              AspectRatio(
+                                aspectRatio: _aspect,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(Radii.lg),
+                                  child: Image.memory(_result!, fit: BoxFit.cover),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: () async {
+                                        final path = _resultFile != null && _imagesDir != null
+                                            ? '${_imagesDir!.path}/$_resultFile'
+                                            : await _writeTemp(_result!, 'griphub-image.png');
+                                        if (path != null) await _saveToDownloads(path);
+                                      },
+                                      icon: const Icon(LucideIcons.download, size: 16),
+                                      label: Text(tr('Save')),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: () async {
+                                        final path = _resultFile != null && _imagesDir != null
+                                            ? '${_imagesDir!.path}/$_resultFile'
+                                            : await _writeTemp(_result!, 'griphub-image.png');
+                                        if (path != null) await _share(path);
+                                      },
+                                      icon: const Icon(LucideIcons.share2, size: 16),
+                                      label: Text(tr('Share')),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
                         ),
-                      );
-                    },
+                      ],
+                    ],
+                  ),
+                ),
+                if (_history.isNotEmpty) ...[
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    sliver: SliverToBoxAdapter(child: SectionLabel(tr('History'))),
+                  ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+                    // Lazy: a tile below the fold is built (and its picture decoded) when it is reached. Each tile
+                    // is decoded at its own width, so thirty 1024² pictures no longer become 30 × 4 MiB of bitmaps.
+                    sliver: SliverLayoutBuilder(
+                      builder: (context, constraints) {
+                        final tileWidth = (constraints.crossAxisExtent - 16) / 3;
+                        final decodeWidth = thumbWidth(context, tileWidth);
+                        final dir = _imagesDir;
+                        return SliverGrid(
+                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            crossAxisSpacing: 8,
+                            mainAxisSpacing: 8,
+                          ),
+                          delegate: SliverChildBuilderDelegate(
+                            (context, i) {
+                              final item = _history[i];
+                              return _HistoryTile(
+                                file: dir == null ? null : '${dir.path}/${item.file}',
+                                cacheWidth: decodeWidth,
+                                onTap: () => _openHistory(item),
+                              );
+                            },
+                            childCount: _history.length,
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ],
               ],
-            ),
+            )),
+    );
+  }
+}
+
+/// One tile of the History grid: the picture on disk, decoded at the tile's own size.
+class _HistoryTile extends StatelessWidget {
+  const _HistoryTile({required this.file, required this.cacheWidth, required this.onTap});
+  final String? file;
+  final int cacheWidth;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final path = file;
+    if (path == null) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: onTap,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(Radii.md),
+        child: Image.file(
+          File(path),
+          fit: BoxFit.cover,
+          cacheWidth: cacheWidth,
+          errorBuilder: (_, _, _) => Container(color: p.surface),
+        ),
+      ),
     );
   }
 }
@@ -605,13 +648,17 @@ class _OptionChip extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontFamily: mono,
-                      fontSize: 13,
-                      color: selected ? p.onAccent : p.text,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: mono,
+                        fontSize: 13,
+                        color: selected ? p.onAccent : p.text,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                      ),
                     ),
                   ),
                 ],

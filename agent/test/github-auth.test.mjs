@@ -5,7 +5,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -18,8 +18,10 @@ async function bundle(name) {
 	await build({ entryPoints: [join(here, "..", "src", `${name}.ts`)], outfile, bundle: true, platform: "node", format: "esm", packages: "external", logLevel: "error" });
 	return import(pathToFileURL(outfile).href);
 }
-// secure.ts refuses to write tokens in plaintext; it reads the key once, at import.
+// secure.ts no longer reads the key at import (SEC-01): initialize it for every bundle (the key lives on globalThis).
 process.env.GRIPHUB_STORE_KEY = "ab".repeat(32);
+const secure = await bundle("secure");
+secure.initStoreKeyFromEnv();
 const { Integrations, GithubAuthError } = await bundle("integrations");
 
 const HOUR = 3600_000;
@@ -77,6 +79,14 @@ const gitHeader = () => {
 		return "";
 	}
 };
+/** The header git gets from the environment (SECR-03: never from ~/.gitconfig). */
+const envHeader = () => {
+	const count = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+	for (let i = 0; i < count; i++) {
+		if (process.env[`GIT_CONFIG_KEY_${i}`] === "http.https://github.com/.extraheader") return process.env[`GIT_CONFIG_VALUE_${i}`] ?? "";
+	}
+	return "";
+};
 const basic = (token) => `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
 
 beforeEach(() => {
@@ -119,7 +129,8 @@ test("an expired token is refreshed before the call; git and $GITHUB_TOKEN get t
 	assert.equal(it.store.github.refreshToken, "ghr_2");
 	assert.ok(it.store.github.expiresAt > Date.now() + 7 * HOUR);
 	assert.equal(process.env.GITHUB_TOKEN, "ghu_2");
-	assert.equal(gitHeader(), basic("ghu_2"));
+	assert.equal(gitHeader(), "", "the token is not written to ~/.gitconfig");
+	assert.equal(envHeader(), basic("ghu_2"), "git gets the header from the environment");
 });
 
 test("a token close to expiry is refreshed early; a fresh one is not", async () => {
@@ -198,6 +209,31 @@ test("signing out during a refresh doesn't resurrect the old account", async () 
 	const r = await pending;
 	assert.ok(r instanceof Error);
 	assert.equal(it.store.github, undefined);
+});
+
+test("signing out leaves no token in git's environment or ~/.gitconfig", async () => {
+	gh.valid.add("ghp_clear");
+	const it = new Integrations(mkdtempSync(join(out, "agentdir-")), mkdtempSync(join(out, "ws-")));
+	await it.githubLogin("ghp_clear");
+	assert.equal(envHeader(), basic("ghp_clear"), "git signs in from the environment");
+	assert.equal(
+		execFileSync("git", ["config", "--get", "http.https://github.com/.extraheader"], { cwd: process.env.HOME, stdio: "pipe" }).toString().trim(),
+		basic("ghp_clear"),
+		"the git the agent's shell runs sees the header",
+	);
+	const config = readFileSync(join(process.env.HOME, ".gitconfig"), "utf8");
+	assert.equal(config.includes("ghp_clear"), false, "the raw token is not on disk");
+	assert.equal(config.includes(Buffer.from("x-access-token:ghp_clear").toString("base64")), false, "nor is the Basic header");
+	await it.githubLogout();
+	assert.equal(envHeader(), "");
+	assert.equal(gitHeader(), "");
+});
+
+test("startup clears the header an older version left in ~/.gitconfig", () => {
+	execFileSync("git", ["config", "--global", "--add", "http.https://github.com/.extraheader", "Authorization: Basic bGVnYWN5"], { stdio: "pipe" });
+	assert.notEqual(gitHeader(), "");
+	new Integrations(mkdtempSync(join(out, "agentdir-")), mkdtempSync(join(out, "ws-")));
+	assert.equal(gitHeader(), "", "the upgrade removed the copy on disk");
 });
 
 test("cleanup", () => rmSync(out, { recursive: true, force: true }));

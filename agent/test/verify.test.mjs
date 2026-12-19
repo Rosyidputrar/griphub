@@ -93,7 +93,7 @@ test("whole outputs are kept within a count, the oldest go first", (t) => {
 });
 
 test("the check's environment keeps the shell's and drops what looks secret", () => {
-	const env = v.verifyEnv({ PATH: "/bin", HOME: "/h", LANG: "id", GRIPHUB_STORE_KEY: "x", GITHUB_TOKEN: "x", OPENAI_API_KEY: "x", DB_PASSWORD: "x", AWS_SECRET_ACCESS_KEY: "x", NPM_CONFIG_CACHE: "/c" });
+	const env = v.verifyEnv({ PATH: "/bin", HOME: "/h", LANG: "id", GRIPHUB_STORE_KEY: "x", GITHUB_TOKEN: "x", OPENAI_API_KEY: "x", DB_PASSWORD: "x", AWS_SECRET_ACCESS_KEY: "x", NPM_CONFIG_CACHE: "/c", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: "Authorization: Basic x" });
 	assert.deepEqual(Object.keys(env).sort(), ["CI", "HOME", "LANG", "NPM_CONFIG_CACHE", "PATH"]);
 });
 

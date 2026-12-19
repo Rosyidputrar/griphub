@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -216,6 +217,16 @@ builder: (context, scroll) =>
     );
   }
 
+  /// The latest commit's GitHub Actions runs, live (FUNC-B-05): the host's `ci_watch`, shown in [CiPanel].
+  Future<void> _watchCi() async {
+    await runWithLog<void>(
+      context,
+      title: tr('GitHub Actions'),
+      task: (log, ci) => widget.agent.integrations.watchCi(_status?.root ?? widget.agent.cwd, onLine: log, onCi: ci),
+      openUrl: widget.agent.client.openUrl,
+    );
+  }
+
   Future<void> _createPr() async {
     final url = await showSheet<String>(
       context: context,
@@ -265,9 +276,17 @@ builder: (context, scroll) => _IssueSheet(
     return Scaffold(
       appBar: AppBar(
         title: Text(tr('Git')),
-        actions: [IconButton(tooltip: tr('Refresh'), icon: const Icon(LucideIcons.refreshCw), onPressed: _refresh)],
+        actions: [
+          if (_github)
+            IconButton(
+              tooltip: tr('GitHub Actions'),
+              icon: const Icon(LucideIcons.playCircle),
+              onPressed: _watchCi,
+            ),
+          IconButton(tooltip: tr('Refresh'), icon: const Icon(LucideIcons.refreshCw), onPressed: _refresh),
+        ],
       ),
-      body: s == null
+      body: ContentWidth(child: s == null
           ? const Center(child: BusySpinner.page())
           : !s.isRepo
           ? _notRepo(context)
@@ -283,7 +302,7 @@ builder: (context, scroll) => _IssueSheet(
                   },
                 ),
               ],
-            ),
+            )),
     );
   }
 
@@ -397,123 +416,187 @@ builder: (context, scroll) => _IssueSheet(
     final untracked = s.files.where((f) => f.untracked).toList();
     final canCommit = _message.text.trim().isNotEmpty && (staged.isNotEmpty || (_commitAll && s.files.isNotEmpty));
 
-    return Column(
-      children: [
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: _refresh,
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              children: [
-                if (s.files.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 40),
-                    child: Column(
-                      children: [
-                        Icon(LucideIcons.circleCheck, size: 36, color: p.success),
-                        const SizedBox(height: 12),
-                        Text(tr('Working tree clean'), style: text.titleMedium),
-                        const SizedBox(height: 4),
-                        Text(tr('No changes to commit'), style: text.bodySmall),
-                      ],
-                    ),
-                  ),
-                if (staged.isNotEmpty)
-                  _section(
-                    context,
-                    tr('Staged'),
-                    staged,
-                    _Section.staged,
-                    action: (tr('Unstage all'), () => _apply(() => _f.gitUnstage(null))),
-                  ),
-                if (unstaged.isNotEmpty)
-                  _section(
-                    context,
-                    tr('Unstaged'),
-                    unstaged,
-                    _Section.unstaged,
-                    action: (tr('Stage all'), () => _apply(() => _f.gitStage(null))),
-                  ),
-                if (untracked.isNotEmpty)
-                  _section(
-                    context,
-                    tr('Untracked'),
-                    untracked,
-                    _Section.untracked,
-                    action: (tr('Stage all'), () => _apply(() => _f.gitStage(untracked.map((f) => f.path).toList()))),
-                  ),
-                if (s.files.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(tr('Long-press a file to discard its changes.'), style: text.bodySmall),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Container(
-          decoration: BoxDecoration(
-            color: p.bg,
-            border: Border(top: BorderSide(color: p.border)),
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: _message,
-                  minLines: 1,
-                  maxLines: 4,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: InputDecoration(hintText: tr('Commit message')),
-                ),
-                const SizedBox(height: 6),
-                Row(
+    return LayoutBuilder(
+      builder: (context, box) {
+        // On a short screen (568 dp at 1.3x, landscape) the commit form is taller than the space left under the list.
+        // Keep at least 100 dp for the list and at least 100 dp for the form; the form scrolls inside whatever it
+        // gets, so the Commit label is never clipped to a sliver.
+        final maxBar = box.maxHeight.isFinite
+            ? math.min(box.maxHeight, math.max(100.0, box.maxHeight - 100))
+            : double.infinity;
+        return Column(
+          children: [
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _refresh,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                   children: [
-                    InkWell(
-                      borderRadius: BorderRadius.circular(Radii.md),
-                      onTap: () => setState(() => _commitAll = !_commitAll),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                    if (s.files.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 40),
+                        child: Column(
                           children: [
-                            Icon(
-                              _commitAll ? LucideIcons.squareCheck : LucideIcons.square,
-                              size: 18,
-                              color: _commitAll ? p.text : p.muted,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(tr('Commit all changes'), style: text.bodySmall?.copyWith(color: p.text)),
+                            Icon(LucideIcons.circleCheck, size: 36, color: p.success),
+                            const SizedBox(height: 12),
+                            Text(tr('Working tree clean'), style: text.titleMedium),
+                            const SizedBox(height: 4),
+                            Text(tr('No changes to commit'), style: text.bodySmall),
                           ],
                         ),
                       ),
-                    ),
-                    const Spacer(),
-                    if (_github)
-                      TextButton.icon(
-                        onPressed: _createPr,
-                        icon: const Icon(LucideIcons.gitPullRequest, size: 16),
-                        label: Text(tr('Create pull request')),
+                    if (staged.isNotEmpty)
+                      _section(
+                        context,
+                        tr('Staged'),
+                        staged,
+                        _Section.staged,
+                        action: (tr('Unstage all'), () => _apply(() => _f.gitUnstage(null))),
+                      ),
+                    if (unstaged.isNotEmpty)
+                      _section(
+                        context,
+                        tr('Unstaged'),
+                        unstaged,
+                        _Section.unstaged,
+                        action: (tr('Stage all'), () => _apply(() => _f.gitStage(null))),
+                      ),
+                    if (untracked.isNotEmpty)
+                      _section(
+                        context,
+                        tr('Untracked'),
+                        untracked,
+                        _Section.untracked,
+                        action: (tr('Stage all'), () => _apply(() => _f.gitStage(untracked.map((f) => f.path).toList()))),
+                      ),
+                    if (s.files.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Text(tr('Long-press a file to discard its changes.'), style: text.bodySmall),
                       ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                PrimaryButton(
-                  label: tr('Commit'),
-                  icon: LucideIcons.gitCommitHorizontal,
-                  busy: _committing,
-                  onPressed: canCommit ? _commit : null,
-                ),
-              ],
+              ),
             ),
-          ),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxBar),
+              child: SingleChildScrollView(
+                child: Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: p.bg,
+                    border: Border(top: BorderSide(color: p.border)),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: SafeArea(
+                    top: false,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          controller: _message,
+                          minLines: 1,
+                          maxLines: 4,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: InputDecoration(hintText: tr('Commit message')),
+                        ),
+                        const SizedBox(height: 6),
+                        _commitOptions(context),
+                        const SizedBox(height: 6),
+                        PrimaryButton(
+                          label: tr('Commit'),
+                          icon: LucideIcons.gitCommitHorizontal,
+                          busy: _committing,
+                          onPressed: canCommit ? _commit : null,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// The "Commit all changes" checkbox and, on GitHub, "Create pull request".
+  ///
+  /// They share a line while both labels fit — the checkbox on the left and the PR button on the right. On a narrow
+  /// phone or with large text the labels cannot, so the PR button moves to its own right-aligned line rather than
+  /// running off the edge.
+  Widget _commitOptions(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final checkbox = InkWell(
+      borderRadius: BorderRadius.circular(Radii.md),
+      onTap: () => setState(() => _commitAll = !_commitAll),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _commitAll ? LucideIcons.squareCheck : LucideIcons.square,
+              size: 18,
+              color: _commitAll ? p.text : p.muted,
+            ),
+            const SizedBox(width: 6),
+            Flexible(child: Text(tr('Commit all changes'), style: text.bodySmall?.copyWith(color: p.text))),
+          ],
         ),
-      ],
+      ),
+    );
+    final pr = TextButton.icon(
+      onPressed: _createPr,
+      icon: const Icon(LucideIcons.gitPullRequest, size: 16),
+      label: Text(tr('Create pull request')),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // The two labels at this text size, plus their icon and padding (28 dp for the checkbox, 52 dp for the
+        // button). A two-line label is measured on one line on purpose: it is given its own line below.
+        final scaler = MediaQuery.textScalerOf(context);
+        double labelWidth(String label, TextStyle? style) {
+          final painter = TextPainter(
+            text: TextSpan(text: label, style: style),
+            textScaler: scaler,
+            maxLines: 1,
+            textDirection: Directionality.of(context),
+          )..layout();
+          final width = painter.width;
+          painter.dispose();
+          return width;
+        }
+
+        final needed =
+            28 +
+            labelWidth(tr('Commit all changes'), text.bodySmall) +
+            (_github ? 52 + labelWidth(tr('Create pull request'), text.labelLarge) : 0);
+        if (needed > constraints.maxWidth) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(alignment: AlignmentDirectional.centerStart, child: checkbox),
+              if (_github) ...[
+                const SizedBox(height: 4),
+                Align(alignment: AlignmentDirectional.centerEnd, child: pr),
+              ],
+            ],
+          );
+        }
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(child: checkbox),
+            if (_github) pr,
+          ],
+        );
+      },
     );
   }
 
@@ -716,7 +799,14 @@ builder: (context, scroll) => _IssueSheet(
                 children: [
                   Icon(SimpleIcons.github, size: 14, color: p.muted),
                   const SizedBox(width: 6),
-                  Text(_repo!, style: text.bodySmall?.copyWith(fontFamily: mono)),
+                  Expanded(
+                    child: Text(
+                      _repo!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(fontFamily: mono),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -825,13 +915,12 @@ class _SmallButton extends StatelessWidget {
 
 /// Lists local and remote branches; pops with the new status after a checkout.
 ///
-/// [dir] is the repository (the open chat's folder when null). With [fetch], origin is fetched first so
-/// branches pushed to GitHub since the clone are listed; offline, the branches already known are shown.
+/// [dir] is the repository (the open chat's folder when null). Origin is fetched first so branches pushed to GitHub
+/// since the clone are listed; offline, the branches already known are shown.
 class BranchSheet extends StatefulWidget {
-  const BranchSheet({super.key, required this.features, this.dir, this.fetch = false});
+  const BranchSheet({super.key, required this.features, this.dir});
   final Features features;
   final String? dir;
-  final bool fetch;
 
   @override
   State<BranchSheet> createState() => _BranchSheetState();
@@ -850,15 +939,13 @@ class _BranchSheetState extends State<BranchSheet> {
   }
 
   Future<void> _load() async {
-    if (widget.fetch) {
-      try {
-        await widget.features.gitFetch(dir: widget.dir);
-      } catch (_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(tr("Couldn't reach the remote; showing the branches on this phone."))),
-          );
-        }
+    try {
+      await widget.features.gitFetch(dir: widget.dir);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr("Couldn't reach the remote; showing the branches on this phone."))),
+        );
       }
     }
     try {

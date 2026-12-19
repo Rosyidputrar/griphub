@@ -119,6 +119,7 @@ void main() {
       expect(pub, endsWith(' griphub-app'));
       expect(pub.contains('\n'), isFalse);
       expect(File(setup.keyPath).statSync().mode & 0x1ff, 0x180, reason: 'readable by the owner only (0600)');
+      expect(Directory(setup.sshDir).statSync().mode & 0x1ff, 0x1c0, reason: 'the folder is the app\'s alone (0700)');
       expect(await setup.ensureKey(), pub);
       // Losing the public half is not losing the key.
       File('${setup.keyPath}.pub').deleteSync();

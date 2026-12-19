@@ -7,6 +7,7 @@ import '../agent/updater.dart';
 import 'changelog_screen.dart';
 import 'i18n.dart';
 import 'kit.dart';
+import 'links.dart';
 import 'sheet.dart';
 import 'theme.dart';
 
@@ -105,12 +106,12 @@ class _UpdateSheet extends StatelessWidget {
             (updater.phase == UpdatePhase.available ||
                 (updater.phase != UpdatePhase.upToDate && d.version == release?.version));
 
-        return Padding(
+        // A shrink-wrapped list: the sheet is as tall as its content normally, and scrolls at 2x text instead of
+        // overflowing the screen (the auto-check switch is then reachable by scrolling).
+        return ListView(
+          shrinkWrap: true,
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+          children: [
               Row(
                 children: [
                   IconTile(
@@ -145,13 +146,14 @@ class _UpdateSheet extends StatelessWidget {
                   child: LinearProgressIndicator(value: d.status == 'running' ? d.progress : null, minHeight: 6),
                 ),
                 const SizedBox(height: 8),
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  alignment: WrapAlignment.spaceBetween,
                   children: [
-                    Expanded(
-                      child: Text(
-                        tr(d.reasonText ?? (d.status == 'pending' ? 'Starting…' : 'Downloading')),
-                        style: text.bodySmall,
-                      ),
+                    Text(
+                      tr(d.reasonText ?? (d.status == 'pending' ? 'Starting…' : 'Downloading')),
+                      style: text.bodySmall,
                     ),
                     Text(
                       d.total > 0
@@ -184,7 +186,9 @@ class _UpdateSheet extends StatelessWidget {
                       child: MarkdownBody(
                         data: notes,
                         onTapLink: (_, href, _) {
-                          if (href != null) agent.client.openUrl(href);
+                          // Release notes come from GitHub: only an allowlisted link (http/https/mailto/tel) may be
+                          // opened, and it still asks first (SEC-06). Never hand the raw href to openUrl.
+                          if (href != null) openLink(context, href);
                         },
                       ),
                     ),
@@ -210,8 +214,7 @@ class _UpdateSheet extends StatelessWidget {
                   title: Text(tr('Check for updates automatically'), style: text.bodyMedium),
                 ),
               ],
-            ],
-          ),
+          ],
         );
       },
     );
@@ -225,25 +228,27 @@ class _UpdateSheet extends StatelessWidget {
       case UpdatePhase.checking:
         return [const Center(child: BusySpinner(size: 22))];
       case UpdatePhase.available:
+        final skip = TextButton(
+          onPressed: () async {
+            await updater.skip(release!.version);
+            if (context.mounted) Navigator.pop(context);
+          },
+          child: Text(tr('Skip this version')),
+        );
+        final later = TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Later')));
+        // Half a 320 dp sheet each wraps "Skip this version"; stacked, both read in one line.
+        final stacked =
+            MediaQuery.sizeOf(context).width <= 360 || MediaQuery.textScalerOf(context).scale(1) >= 1.2;
         return [
           PrimaryButton(label: tr('Update now'), icon: LucideIcons.download, onPressed: updater.startDownload),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextButton(
-                  onPressed: () async {
-                    await updater.skip(release!.version);
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                  child: Text(tr('Skip this version')),
-                ),
-              ),
-              Expanded(
-                child: TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Later'))),
-              ),
-            ],
-          ),
+          if (stacked) ...[
+            skip,
+            later,
+          ] else
+            Row(
+              children: [Expanded(child: skip), Expanded(child: later)],
+            ),
         ];
       case UpdatePhase.downloading:
         return [

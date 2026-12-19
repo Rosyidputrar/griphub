@@ -118,17 +118,36 @@ class ConnectionBanner extends StatefulWidget {
 class _ConnectionBannerState extends State<ConnectionBanner> {
   Timer? _tick;
 
+  /// The countdown text only needs a repaint while a retry is scheduled: the timer lives only then, not for the whole
+  /// time the banner exists under the chat.
+  bool get _needsTick => widget.agent.client.connection.value.retryAt != null;
+
   @override
   void initState() {
     super.initState();
-    // The countdown to the next attempt.
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && widget.agent.client.connection.value.retryAt != null) setState(() {});
-    });
+    widget.agent.client.connection.addListener(_syncTick);
+    _syncTick();
+  }
+
+  void _syncTick() {
+    if (_needsTick) {
+      _tick ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        if (!_needsTick) {
+          _syncTick();
+          return;
+        }
+        setState(() {});
+      });
+    } else {
+      _tick?.cancel();
+      _tick = null;
+    }
   }
 
   @override
   void dispose() {
+    widget.agent.client.connection.removeListener(_syncTick);
     _tick?.cancel();
     super.dispose();
   }
@@ -789,7 +808,7 @@ class _ServerScreenState extends State<ServerScreen> {
               const SizedBox(width: 4),
             ],
           ),
-          body: ListView(
+          body: ContentWidth(child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
             children: [
               SurfaceCard(
@@ -848,7 +867,7 @@ class _ServerScreenState extends State<ServerScreen> {
               if (mode.active && link.connected && agent.integrations.settings != null) ..._notifications(context),
               ..._help(context),
             ],
-          ),
+          )),
         );
       },
     );
